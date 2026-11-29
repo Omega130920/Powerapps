@@ -42,17 +42,40 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
     flex-shrink: 0;
 }
 .log-header h1 {
     margin: 0;
     color: #43a047;
 }
+.log-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+}
+.filter-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+#sender_filter {
+    padding: 8px 10px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    max-width: 260px;
+    font-size: 14px;
+    background-color: white;
+    cursor: pointer;
+}
 #search_input {
     padding: 8px 12px;
     border: 1px solid #ccc;
     border-radius: 4px;
-    width: 300px;
+    width: 280px;
     font-size: 14px;
 }
 .table-wrapper {
@@ -71,14 +94,15 @@ body {
     border-bottom: 1px solid #eee;
     text-align: left;
     font-size: 13px;
-    word-wrap: break-word;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 .task-table th {
-    background-color: #1e88e5; 
+    background-color: #1e88e5;
     color: white;
     font-weight: 600;
     text-transform: uppercase;
-    cursor: pointer; 
+    cursor: pointer;
     position: sticky;
     top: 0;
     z-index: 10;
@@ -92,10 +116,10 @@ body {
     font-size: 0.8em;
     opacity: 0.7;
 }
-.task-table tr:nth-child(even) { background-color: #e3f2fd; } 
-.task-table tr.clickable-row:hover { 
+.task-table tr:nth-child(even) { background-color: #e3f2fd; }
+.task-table tr.clickable-row:hover {
     background-color: #bbdefb;
-    cursor: pointer; 
+    cursor: pointer;
 }
 .return-button {
     padding: 10px 20px;
@@ -122,8 +146,13 @@ body {
     <div class="log-header">
         <h1>📨 Delegated Tasks Log</h1>
         <div class="log-controls">
-            <input type="text" id="search_input" placeholder="🔍 Search all columns..." autofocus>
-            <p style="margin: 8px 0 0 0;">Active Delegated Tasks: <strong id="task_count">0</strong></p>
+            <div class="filter-row">
+                <select id="sender_filter" title="Filter by From address">
+                    <option value="">All Senders (From)</option>
+                </select>
+                <input type="text" id="search_input" placeholder="🔍 Search all columns..." autofocus>
+            </div>
+            <p style="margin: 0;">Active Delegated Tasks: <strong id="task_count">{{ delegated_tasks|length }}</strong></p>
         </div>
     </div>
 
@@ -132,32 +161,30 @@ body {
         <table class="task-table" id="main_table">
             <thead>
                 <tr>
-                    <th style="width: 18%;" onclick="sortTable(0)">Subject <i class="fas fa-sort"></i></th>
-                    <th style="width: 15%;" onclick="sortTable(1)">From <i class="fas fa-sort"></i></th>
-                    <th style="width: 8%;" onclick="sortTable(2)">MG Code <i class="fas fa-sort"></i></th>
+                    <th style="width: 22%;" onclick="sortTable(0)">Subject <i class="fas fa-sort"></i></th>
+                    <th style="width: 16%;" onclick="sortTable(1)">From <i class="fas fa-sort"></i></th>
+                    <th style="width: 9%;" onclick="sortTable(2)">MG Code <i class="fas fa-sort"></i></th>
                     <th style="width: 12%;" onclick="sortTable(3)">Date Received <i class="fas fa-sort"></i></th>
                     <th style="width: 12%;" onclick="sortTable(4)">Delegated Date <i class="fas fa-sort"></i></th>
-                    <th style="width: 12%;" onclick="sortTable(5)">Category <i class="fas fa-sort"></i></th>
-                    <th style="width: 15%;" onclick="sortTable(6)">Type <i class="fas fa-sort"></i></th>
+                    <th style="width: 13%;" onclick="sortTable(5)">Category <i class="fas fa-sort"></i></th>
+                    <th style="width: 16%;" onclick="sortTable(6)">Type <i class="fas fa-sort"></i></th>
                 </tr>
             </thead>
             <tbody id="table_body">
                 {% for task in delegated_tasks %}
-                    {% if task.status == 'Delegated' %}
-                    <tr class="clickable-row" onclick="window.location.href='{% url 'delegate_action' email_id=task.email_id %}';"> 
-                        <td title="{{ task.subject }}">{{ task.subject }}</td>
-                        <td title="{{ task.sender }}">{{ task.sender }}</td>
-                        <td>{{ task.member_group_code|default:"N/A" }}</td>
-                        <td data-sort="{{ task.arrival_timestamp|date:'U' }}">
-                            {{ task.arrival_timestamp|date:"d M Y H:i" }}
-                        </td>
-                        <td data-sort="{{ task.delegation_timestamp|date:'U' }}">
-                            {{ task.delegation_timestamp|date:"d M Y H:i" }}
-                        </td>
-                        <td>{{ task.category|default:"N/A" }}</td>
-                        <td>{{ task.enquiry_type|default:"N/A" }}</td>
-                    </tr>
-                    {% endif %}
+                <tr class="clickable-row" onclick="window.location.href='{% url 'delegate_action' email_id=task.email_id %}';">
+                    <td title="{{ task.subject }}">{{ task.subject }}</td>
+                    <td title="{{ task.sender }}">{{ task.sender }}</td>
+                    <td>{{ task.member_group_code|default:"N/A" }}</td>
+                    <td data-sort="{{ task.arrival_timestamp|date:'U'|default:'0' }}">
+                        {{ task.arrival_timestamp|date:"d M Y H:i"|default:"N/A" }}
+                    </td>
+                    <td data-sort="{{ task.delegation_timestamp|date:'U'|default:'0' }}">
+                        {{ task.delegation_timestamp|date:"d M Y H:i"|default:"N/A" }}
+                    </td>
+                    <td>{{ task.category|default:"N/A" }}</td>
+                    <td>{{ task.enquiry_type|default:"N/A" }}</td>
+                </tr>
                 {% endfor %}
             </tbody>
         </table>
@@ -170,70 +197,111 @@ body {
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('search_input');
+    const senderFilter = document.getElementById('sender_filter');
     const tableBody = document.getElementById('table_body');
     const taskCountDisplay = document.getElementById('task_count');
-    
+
     if (!searchInput || !tableBody) return;
 
-    const rows = tableBody.getElementsByTagName('tr');
-
-    function updateVisibleCount() {
-        let visibleCount = 0;
-        for (let i = 0; i < rows.length; i++) {
-            if (rows[i].style.display !== "none") {
-                visibleCount++;
-            }
+    // Pre-cache row text & sender once (zero extra DB queries, zero DOM reflows while filtering)
+    const senderMap = new Map();
+    const rowCache = Array.from(tableBody.rows).map(row => {
+        const rawSender = row.cells[1] ? row.cells[1].textContent.trim() : '';
+        const lowerSender = rawSender.toLowerCase();
+        if (rawSender && !senderMap.has(lowerSender)) {
+            senderMap.set(lowerSender, rawSender);
         }
-        if (taskCountDisplay) taskCountDisplay.innerText = visibleCount;
-    }
-
-    // --- Live Search ---
-    searchInput.addEventListener('input', function() {
-        const filter = searchInput.value.toLowerCase();
-        for (let i = 0; i < rows.length; i++) {
-            const cells = rows[i].getElementsByTagName('td');
-            let found = Array.from(cells).some(td => td.innerText.toLowerCase().includes(filter));
-            rows[i].style.display = found ? "" : "none";
-        }
-        updateVisibleCount();
+        return {
+            el: row,
+            text: row.textContent.toLowerCase(),
+            sender: lowerSender
+        };
     });
 
-    updateVisibleCount();
+    // Populate From dropdown alphabetically in a single DOM insert
+    if (senderFilter && senderMap.size > 0) {
+        const sortedSenders = Array.from(senderMap.entries()).sort((a, b) =>
+            a[1].localeCompare(b[1], undefined, { sensitivity: 'base' })
+        );
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < sortedSenders.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = sortedSenders[i][0];
+            opt.textContent = sortedSenders[i][1];
+            frag.appendChild(opt);
+        }
+        senderFilter.appendChild(frag);
+    }
+
+    let searchTimer = null;
+
+    function runFilter() {
+        const filter = searchInput.value.trim().toLowerCase();
+        const selectedSender = senderFilter ? senderFilter.value : '';
+        let visibleCount = 0;
+
+        for (let i = 0; i < rowCache.length; i++) {
+            const item = rowCache[i];
+            const matchSender = !selectedSender || item.sender === selectedSender;
+            const matchSearch = !filter || item.text.includes(filter);
+            const match = matchSender && matchSearch;
+            item.el.style.display = match ? "" : "none";
+            if (match) visibleCount++;
+        }
+
+        if (taskCountDisplay) taskCountDisplay.textContent = visibleCount;
+    }
+
+    searchInput.addEventListener('input', function() {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(runFilter, 120);
+    });
+
+    if (senderFilter) {
+        senderFilter.addEventListener('change', runFilter);
+    }
 });
 
-// --- Sorting Logic ---
-let sortOrder = {}; 
+// --- Fast Sorting Logic (Single DOM Reflow via DocumentFragment) ---
+let sortOrder = {};
 
 function sortTable(n) {
     const table = document.getElementById("main_table");
     const tbody = document.getElementById("table_body");
+    if (!tbody) return;
+
     const rows = Array.from(tbody.rows);
-    
     sortOrder[n] = !sortOrder[n];
     const isAscending = sortOrder[n];
 
     rows.sort((rowA, rowB) => {
-        let valA = rowA.cells[n].innerText.trim();
-        let valB = rowB.cells[n].innerText.trim();
+        const cellA = rowA.cells[n];
+        const cellB = rowB.cells[n];
 
-        const sortValA = rowA.cells[n].getAttribute('data-sort');
-        const sortValB = rowB.cells[n].getAttribute('data-sort');
-        
-        if (sortValA && sortValB) {
-            return isAscending ? sortValA - sortValB : sortValB - sortValA;
+        const sortValA = cellA.getAttribute('data-sort');
+        const sortValB = cellB.getAttribute('data-sort');
+
+        if (sortValA !== null && sortValB !== null) {
+            return isAscending ? (Number(sortValA) - Number(sortValB)) : (Number(sortValB) - Number(sortValA));
         }
 
-        return isAscending 
+        const valA = cellA.textContent.trim();
+        const valB = cellB.textContent.trim();
+        return isAscending
             ? valA.localeCompare(valB, undefined, {numeric: true, sensitivity: 'base'})
             : valB.localeCompare(valA, undefined, {numeric: true, sensitivity: 'base'});
     });
 
-    rows.forEach(row => tbody.appendChild(row));
-    
+    const fragment = document.createDocumentFragment();
+    rows.forEach(row => fragment.appendChild(row));
+    tbody.appendChild(fragment);
+
     const headers = table.querySelectorAll('th i');
-    headers.forEach(icon => icon.className = 'fas fa-sort'); 
+    headers.forEach(icon => icon.className = 'fas fa-sort');
     const currentIcon = table.rows[0].cells[n].querySelector('i');
-    currentIcon.className = isAscending ? 'fas fa-sort-up' : 'fas fa-sort-down';
+    if (currentIcon) {
+        currentIcon.className = isAscending ? 'fas fa-sort-up' : 'fas fa-sort-down';
+    }
 }
 </script>
 

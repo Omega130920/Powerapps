@@ -454,7 +454,12 @@
     <div class="container">
         <div class="header">
             <a href="{% url 'global_members_list' %}" class="btn">Return to Global List</a>
-            <h1>{{ contact_info.member_group_code }} - {{ contact_info.member_group_name }} Profile</h1>
+            <h1>
+                {{ contact_info.member_group_code }} - {{ contact_info.member_group_name }} Profile
+                <span style="display: inline-block; vertical-align: middle; margin-left: 10px; padding: 3px 10px; border-radius: 12px; font-size: 13px; font-weight: bold; {% if member_marker == 'Internal' %}background-color: #e3f2fd; color: #1565c0; border: 1px solid #90caf9;{% else %}background-color: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7;{% endif %}">
+                {{ member_marker|default:'CRM' }}
+                </span>
+            </h1>
            
             <div class="talking-scene">
                 <svg width="40" height="60" viewBox="0 0 40 60" class="person-svg person-1">

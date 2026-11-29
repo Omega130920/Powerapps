@@ -35,6 +35,8 @@
             display: flex;
             justify-content: space-between;
             align-items: flex-end;
+            flex-wrap: wrap;
+            gap: 12px;
             margin-bottom: 15px;
             background: rgba(255, 255, 255, 0.3);
             padding: 15px;
@@ -58,6 +60,7 @@
             display: flex;
             gap: 15px;
             align-items: flex-end;
+            flex-wrap: wrap;
         }
 
         .filter-group {
@@ -78,7 +81,7 @@
             padding: 8px;
             border-radius: 5px;
             border: 1px solid #ccc;
-            min-width: 180px;
+            min-width: 160px;
             outline: none;
             font-size: 0.9em;
             height: 38px;
@@ -139,18 +142,39 @@
             vertical-align: bottom;
         }
 
-        th:nth-child(1) { width: 7%; }  
-        th:nth-child(2) { width: 14%; } 
-        th:nth-child(3) { width: 8%; }  
-        th:nth-child(4) { width: 10%; } 
-        th:nth-child(5) { width: 10%; } 
-        th:nth-child(6) { width: 13%; } 
-        th:nth-child(7) { width: 10%; } 
-        th:nth-child(8) { width: 10%; } 
-        th:nth-child(9) { width: 18%; } 
+        th:nth-child(1) { width: 7%; }  /* Group Code */
+        th:nth-child(2) { width: 6%; }  /* Marker */
+        th:nth-child(3) { width: 14%; } /* Member Group Name */
+        th:nth-child(4) { width: 8%; }  /* Fund Status */
+        th:nth-child(5) { width: 9%; }  /* Comm. Name */
+        th:nth-child(6) { width: 9%; }  /* Comm. Contact */
+        th:nth-child(7) { width: 13%; } /* Comm. E-mail */
+        th:nth-child(8) { width: 9%; }  /* CBC Name */
+        th:nth-child(9) { width: 9%; }  /* CBC Contact */
+        th:nth-child(10) { width: 16%; } /* CBC E-mail */
 
         .col-comm { background-color: #388e3c; }
         .col-cbc { background-color: #2e7d32; }
+
+        .marker-badge {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 10px;
+            font-weight: bold;
+            font-size: 0.92em;
+            text-align: center;
+            white-space: nowrap;
+        }
+        .marker-internal {
+            background-color: #e3f2fd;
+            color: #1565c0;
+            border: 1px solid #90caf9;
+        }
+        .marker-crm {
+            background-color: #e8f5e9;
+            color: #2e7d32;
+            border: 1px solid #a5d6a7;
+        }
 
         tbody td {
             padding: 6px 4px;
@@ -202,6 +226,15 @@
                         {% endfor %}
                     </select>
                 </div>
+
+                <div class="filter-group">
+                    <span class="filter-label">Marker:</span>
+                    <select name="marker_filter" id="marker-filter">
+                        <option value="all" {% if not marker_filter or marker_filter == 'all' %}selected{% endif %}>All Markers</option>
+                        <option value="CRM" {% if marker_filter == 'CRM' %}selected{% endif %}>CRM</option>
+                        <option value="Internal" {% if marker_filter == 'Internal' %}selected{% endif %}>Internal</option>
+                    </select>
+                </div>
                 
                 <button type="submit" class="filter-btn">Apply Filter</button>
                 
@@ -216,6 +249,7 @@
             <thead>
                 <tr>
                     <th>Group Code</th>
+                    <th>Marker</th>
                     <th>Member Group Name</th>
                     <th>Fund Status</th>
                     <th class="col-comm">Comm. Name</th>
@@ -230,6 +264,11 @@
                 {% for member in members %}
                 <tr data-member-code="{{ member.member_group_code }}">
                     <td>{{ member.member_group_code }}</td>
+                    <td>
+                        <span class="marker-badge {% if member.marker == 'Internal' %}marker-internal{% else %}marker-crm{% endif %}">
+                            {{ member.marker|default:'CRM' }}
+                        </span>
+                    </td>
                     <td>{{ member.member_group_name }}</td>
                     <td>{{ member.fund_status }}</td>
                     
@@ -245,7 +284,7 @@
                 </tr>
                 {% empty %}
                 <tr class="no-results-row">
-                    <td colspan="9">No members found matching the criteria.</td>
+                    <td colspan="10">No members found matching the criteria.</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -263,7 +302,7 @@
                 noResultsRow = document.createElement('tr');
                 noResultsRow.className = 'no-results-row';
                 noResultsRow.style.display = 'none';
-                noResultsRow.innerHTML = '<td colspan="9">No matches found.</td>';
+                noResultsRow.innerHTML = '<td colspan="10">No matches found.</td>';
                 tableBody.appendChild(noResultsRow);
             }
 

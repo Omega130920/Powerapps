@@ -15,19 +15,19 @@
             overflow-x: hidden;
         }
         body {
-            font-family: 'Inter', sans-serif;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             background: linear-gradient(to bottom, #d1e2c4, rgb(143, 207, 127));
             display: flex;
             flex-direction: column;
             justify-content: flex-start;
             align-items: center;
             min-height: 100vh;
-            padding: 5px;
+            padding: 10px;
             margin: 0;
         }
         .top-bar {
             width: 100%;
-            margin-top: 10px;
+            margin-top: 6px;
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -36,9 +36,8 @@
         }
         .log-container {
             width: 100%;
-
-            margin: 16px auto;
-            padding: 10px;
+            margin: 14px auto;
+            padding: 16px;
             background-color: #ffffff;
             border-radius: 12px;
             box-shadow: 0 10px 25px rgba(0,0,0,0.1);
@@ -46,7 +45,7 @@
         .log-header {
             border-bottom: 2px solid #aed581;
             padding-bottom: 16px;
-            margin-bottom: 20px;
+            margin-bottom: 18px;
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -75,7 +74,7 @@
             outline: none;
             background-color: #ffffff;
             color: #333;
-            transition: all 0.3s ease;
+            transition: all 0.2s ease;
             max-width: 100%;
         }
         .filter-select {
@@ -83,11 +82,11 @@
             min-width: 130px;
         }
         #search_input {
-            width: 210px;
+            width: 215px;
         }
         #search_input:focus, .date-input:focus, .filter-select:focus {
             border-color: #43a047;
-            box-shadow: 0 0 0 3px rgba(67, 160, 71, 0.1);
+            box-shadow: 0 0 0 3px rgba(67, 160, 71, 0.12);
         }
         .task-table {
             width: 100%;
@@ -110,16 +109,19 @@
             text-transform: uppercase;
             letter-spacing: 0.4px;
             font-size: 11.5px;
+            position: sticky;
+            top: 0;
+            z-index: 5;
         }
         .task-table tr:nth-child(even) { background-color: #f9fbe7; }
         .task-table tr.clickable-row:hover {
-            background-color: #f1f8e9;
+            background-color: #e8f5e9;
             cursor: pointer;
         }
-        
+
         /* Status Badges */
         .status-badge {
-            padding: 4px 8px;
+            padding: 4px 9px;
             border-radius: 20px;
             font-weight: 800;
             font-size: 10px;
@@ -152,6 +154,19 @@
             white-space: nowrap;
         }
         .action-btn:hover { background-color: #2e7d32; }
+
+        .clear-btn {
+            background-color: #757575;
+            color: white;
+            text-decoration: none;
+            padding: 9px 14px;
+            font-size: 12.5px;
+            font-weight: bold;
+            border-radius: 6px;
+            transition: background 0.2s;
+            white-space: nowrap;
+        }
+        .clear-btn:hover { background-color: #616161; }
 
         .export-btn {
             background-color: #1b5e20;
@@ -223,8 +238,8 @@
 
         /* Compact Laptop View */
         @media (max-width: 1280px) {
-            body { padding: 12px; }
-            .log-container { padding: 15px; }
+            body { padding: 8px; }
+            .log-container { padding: 12px; }
             .task-table th, .task-table td { padding: 9px 7px; font-size: 12px; }
             #search_input { width: 175px; }
             .filter-select { min-width: 115px; }
@@ -274,8 +289,8 @@
         <a href="{% url 'dashboard' %}" class="return-button">
             <i class="fas fa-home"></i> Back To Home Screen
         </a>
-        
-        <a href="{% url 'export_email_workflow' %}?start_date={{ request.GET.start_date }}&end_date={{ request.GET.end_date }}&search={{ request.GET.search }}&status={{ request.GET.status }}&delegated_to={{ request.GET.delegated_to }}" class="export-btn">
+
+        <a href="{% url 'export_email_workflow' %}?start_date={{ request.GET.start_date|default:''|urlencode }}&end_date={{ request.GET.end_date|default:''|urlencode }}&search={{ request.GET.search|default:''|urlencode }}&status={{ request.GET.status|default:''|urlencode }}&delegated_to={{ request.GET.delegated_to|default:''|urlencode }}" class="export-btn">
             <i class="fas fa-file-csv"></i> 📊 Export Filtered History (CSV)
         </a>
     </div>
@@ -283,7 +298,7 @@
     <div class="log-container">
         <div class="log-header">
             <h1><i class="fas fa-history"></i> Email Workflow Registry</h1>
-            
+
             <form method="GET" class="log-controls">
                 <select name="status" class="filter-select" title="Filter by Status">
                     <option value="">All Statuses</option>
@@ -304,48 +319,45 @@
                 <input type="date" name="end_date" class="date-input" value="{{ request.GET.end_date }}" title="End Date">
                 <input type="text" name="search" id="search_input" placeholder="🔍 Search subject, sender, or code..." value="{{ request.GET.search }}">
                 <button type="submit" class="action-btn">APPLY FILTERS</button>
+                {% if request.GET.status or request.GET.delegated_to or request.GET.start_date or request.GET.end_date or request.GET.search %}
+                    <a href="{% url 'email_workflow_log' %}" class="clear-btn">CLEAR</a>
+                {% endif %}
             </form>
         </div>
-        
+
         {% if page_obj %}
+        {% with user_primary_group=request.user.groups.all.0.name %}
         <table class="task-table" id="main_table">
             <thead>
                 <tr>
-                    <th style="width: 10%;">Received Date</th>
-                    <th style="width: 10%;">Delegated Date</th>
-                    <th style="width: 22%;">Subject</th>
-                    <th style="width: 15%;">From</th>
+                    <th style="width: 11%;">Received Date</th>
+                    <th style="width: 17%;">From</th>
+                    <th style="width: 25%;">Subject</th>
                     <th style="width: 8%;">MG Code</th>
                     <th style="width: 9%;">Status</th>
-                    <th style="width: 10%;">Delegated To</th>
-                    <th style="width: 16%;">Action Note</th>
+                    <th style="width: 11%;">Delegated To</th>
+                    <th style="width: 19%;">Action Note</th>
                 </tr>
             </thead>
             <tbody id="table_body">
                 {% for row in page_obj %}
-                <tr onclick="window.location.href='{% if request.user.is_superuser or request.user.groups.all.0.name == 'Managers' %}{% url 'delegate_email' email_id=row.email_id %}{% elif row.is_delegated %}{% url 'delegate_action' email_id=row.email_id %}{% else %}{% url 'delegate_email' email_id=row.email_id %}{% endif %}';" class="clickable-row">
-                    
-                    <td data-label="Received Date">{{ row.received_timestamp|date:"Y-m-d H:i"|default:"-" }}</td>
-                    
-                    <td data-label="Delegated Date">
-                        {% if row.delegated_timestamp %}
-                            {{ row.delegated_timestamp|date:"Y-m-d H:i" }}
-                        {% else %}
-                            <span style="color: #bbb; font-style: italic;">N/A</span>
-                        {% endif %}
-                    </td>
+                <tr onclick="window.location.href='{% if request.user.is_superuser or user_primary_group == 'Managers' %}{% url 'delegate_email' email_id=row.email_id %}{% elif row.is_delegated %}{% url 'delegate_action' email_id=row.email_id %}{% else %}{% url 'delegate_email' email_id=row.email_id %}{% endif %}';" class="clickable-row">
 
-                    <td data-label="Subject">
+                    <td data-label="Received Date">{{ row.received_timestamp|date:"Y-m-d H:i"|default:"-" }}</td>
+
+                    <td data-label="From" style="color: #555;" title="{{ row.sender }}">{{ row.sender|truncatechars:45 }}</td>
+
+                    <td data-label="Subject" title="{{ row.subject }}">
                         <div>
-                            <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:60 }}</div>
+                            <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:70 }}</div>
                             <div class="log-notes"><i class="fas fa-tag"></i> {{ row.category|default:"Unclassified" }}</div>
                         </div>
                     </td>
-                    <td data-label="From" style="color: #555;">{{ row.sender|truncatechars:40 }}</td>
+
                     <td data-label="MG Code" style="font-weight: 600;">{{ row.member_group_code }}</td>
-                    
+
                     <td data-label="Status">
-                        <span class="status-badge 
+                        <span class="status-badge
                             {% if row.status == 'New' %}status-new
                             {% elif row.status == 'Delegated' %}status-delegated
                             {% elif row.status == 'Completed' %}status-completed
@@ -354,12 +366,13 @@
                             {{ row.status|upper }}
                         </span>
                     </td>
+
                     <td data-label="Delegated To" style="font-weight: 500;">{{ row.delegated_to|default:"-" }}</td>
-                    
-                    <td data-label="Action Note">
+
+                    <td data-label="Action Note" title="{{ row.action_note|default:'' }}">
                         {% if row.action_note %}
                             <span style="color: #2e7d32; font-weight: 500;">
-                                <i class="fas fa-sticky-note"></i> {{ row.action_note|truncatechars:50 }}
+                                <i class="fas fa-sticky-note"></i> {{ row.action_note|truncatechars:60 }}
                             </span>
                         {% else %}
                             <span style="color: #bbb; font-style: italic;">No Note</span>
@@ -369,18 +382,19 @@
                 {% endfor %}
             </tbody>
         </table>
+        {% endwith %}
 
         <div class="pagination">
             {% if page_obj.has_previous %}
-                <a href="?page=1&search={{ request.GET.search }}&start_date={{ request.GET.start_date }}&end_date={{ request.GET.end_date }}&status={{ request.GET.status }}&delegated_to={{ request.GET.delegated_to }}">First</a>
-                <a href="?page={{ page_obj.previous_page_number }}&search={{ request.GET.search }}&start_date={{ request.GET.start_date }}&end_date={{ request.GET.end_date }}&status={{ request.GET.status }}&delegated_to={{ request.GET.delegated_to }}">Previous</a>
+                <a href="?page=1&search={{ request.GET.search|default:''|urlencode }}&start_date={{ request.GET.start_date|default:''|urlencode }}&end_date={{ request.GET.end_date|default:''|urlencode }}&status={{ request.GET.status|default:''|urlencode }}&delegated_to={{ request.GET.delegated_to|default:''|urlencode }}">First</a>
+                <a href="?page={{ page_obj.previous_page_number }}&search={{ request.GET.search|default:''|urlencode }}&start_date={{ request.GET.start_date|default:''|urlencode }}&end_date={{ request.GET.end_date|default:''|urlencode }}&status={{ request.GET.status|default:''|urlencode }}&delegated_to={{ request.GET.delegated_to|default:''|urlencode }}">Previous</a>
             {% endif %}
 
             <span class="current">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
 
             {% if page_obj.has_next %}
-                <a href="?page={{ page_obj.next_page_number }}&search={{ request.GET.search }}&start_date={{ request.GET.start_date }}&end_date={{ request.GET.end_date }}&status={{ request.GET.status }}&delegated_to={{ request.GET.delegated_to }}">Next</a>
-                <a href="?page={{ page_obj.paginator.num_pages }}&search={{ request.GET.search }}&start_date={{ request.GET.start_date }}&end_date={{ request.GET.end_date }}&status={{ request.GET.status }}&delegated_to={{ request.GET.delegated_to }}">Last</a>
+                <a href="?page={{ page_obj.next_page_number }}&search={{ request.GET.search|default:''|urlencode }}&start_date={{ request.GET.start_date|default:''|urlencode }}&end_date={{ request.GET.end_date|default:''|urlencode }}&status={{ request.GET.status|default:''|urlencode }}&delegated_to={{ request.GET.delegated_to|default:''|urlencode }}">Next</a>
+                <a href="?page={{ page_obj.paginator.num_pages }}&search={{ request.GET.search|default:''|urlencode }}&start_date={{ request.GET.start_date|default:''|urlencode }}&end_date={{ request.GET.end_date|default:''|urlencode }}&status={{ request.GET.status|default:''|urlencode }}&delegated_to={{ request.GET.delegated_to|default:''|urlencode }}">Last</a>
             {% endif %}
         </div>
 

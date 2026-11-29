@@ -68,7 +68,7 @@ CATEGORY_NAMES = {
     "4": "4. New Business", "5": "5. Amendments", "6": "6. Section 28",
     "7": "7. Section 14", "8": "8. Section 27", "9": "9. Complaints",
     "10": "10. Two Pot", "11": "11. Report Back", "12": "12. Broker Investigations",
-    "13": "13. General", "14": "14. Other"
+    "13": "13. General", "14": "14. Other", "15": "15. FICA and DD"
 }
 
 ENQUIRY_GROUPING_MAP = {
@@ -521,25 +521,18 @@ def logout_view(request):
 @login_required
 def fetch_emails_view(request):
     """
-    Loads instantly from the local database.
-    When ?sync=true is passed, scans up to 700 recent Outlook messages (paginated),
-    downloads up to 25 new emails per click to prevent web timeouts, and isolates errors per email.
-    When ?sync_date=YYYY-MM-DD is passed, scans up to 1000 Outlook messages for that exact SAST day.
-    Supports live server-side ?search= across all pending/new emails.
+    High-performance Live Inbox view.
+    - Regular loads run a lightweight SQL EXISTS query with .only() (zero writes, zero body_html in RAM).
+    - ?sync=true scans up to 700 recent Outlook messages (paginated), checks DB only for those IDs,
+      and downloads up to 25 new emails per click to prevent web timeouts.
+    - ?sync_date=YYYY-MM-DD scans up to 1000 Outlook messages for that exact SAST day.
+    - Supports live server-side ?search= and ?sender= (From dropdown) across all pending/new emails.
     """
+    from django.db.models import Exists, OuterRef
+
     if request.user.username.lower() != 'omega' and not request.user.is_superuser:
         messages.error(request, "Access restricted.")
         return redirect('tasks')
-
-    already_delegated_ids = set(
-        CrmDelegateTo.objects.values_list('email_id', flat=True)
-    )
-
-    if already_delegated_ids:
-        CrmInbox.objects.filter(
-            email_id__in=already_delegated_ids,
-            status__in=['Pending', 'New']
-        ).update(status='Delegated')
 
     sync_date_str = (request.GET.get('sync_date') or '').strip()
     if sync_date_str:
@@ -556,9 +549,21 @@ def fetch_emails_view(request):
         inbox_data = OutlookGraphService.fetch_inbox_messages_by_date_range(start_utc, end_utc, max_messages=1000)
         if isinstance(inbox_data, dict) and 'error' not in inbox_data:
             emails = inbox_data.get('value', [])
+            batch_ids = [msg.get('id') for msg in emails if msg.get('id')]
+
+            already_delegated_ids = set(
+                CrmDelegateTo.objects.filter(email_id__in=batch_ids).values_list('email_id', flat=True)
+            ) if batch_ids else set()
+
             fully_synced_ids = set(
-                CrmInbox.objects.filter(is_fully_synced=True).values_list('email_id', flat=True)
-            )
+                CrmInbox.objects.filter(email_id__in=batch_ids, is_fully_synced=True).values_list('email_id', flat=True)
+            ) if batch_ids else set()
+
+            if already_delegated_ids:
+                CrmInbox.objects.filter(
+                    email_id__in=already_delegated_ids,
+                    status__in=['Pending', 'New']
+                ).update(status='Delegated')
 
             in_delegated_count = 0
             in_inbox_count = 0
@@ -613,9 +618,22 @@ def fetch_emails_view(request):
         inbox_data = OutlookGraphService.fetch_inbox_messages_paginated(max_messages=700, page_size=100)
         if isinstance(inbox_data, dict) and 'error' not in inbox_data:
             emails = inbox_data.get('value', [])
+            batch_ids = [msg.get('id') for msg in emails if msg.get('id')]
+
+            already_delegated_ids = set(
+                CrmDelegateTo.objects.filter(email_id__in=batch_ids).values_list('email_id', flat=True)
+            ) if batch_ids else set()
+
             fully_synced_ids = set(
-                CrmInbox.objects.filter(is_fully_synced=True).values_list('email_id', flat=True)
-            )
+                CrmInbox.objects.filter(email_id__in=batch_ids, is_fully_synced=True).values_list('email_id', flat=True)
+            ) if batch_ids else set()
+
+            if already_delegated_ids:
+                CrmInbox.objects.filter(
+                    email_id__in=already_delegated_ids,
+                    status__in=['Pending', 'New']
+                ).update(status='Delegated')
+
             pending_new = [
                 msg for msg in emails
                 if msg.get('id') and msg.get('id') not in fully_synced_ids and msg.get('id') not in already_delegated_ids
@@ -652,14 +670,34 @@ def fetch_emails_view(request):
         return redirect('fetch_emails')
 
     search_query = (request.GET.get('search') or '').strip()
+    sender_filter = (request.GET.get('sender') or '').strip()
 
-    display_emails = (
+    delegated_subquery = CrmDelegateTo.objects.filter(email_id=OuterRef('email_id'))
+    base_pending = (
         CrmInbox.objects
         .filter(status__in=['Pending', 'New'])
-        .exclude(email_id__in=already_delegated_ids)
-        .defer('body_html')
+        .annotate(_is_delegated=Exists(delegated_subquery))
+        .filter(_is_delegated=False)
+    )
+
+    # Single lightweight DISTINCT query for the From dropdown (zero body_html loaded)
+    sender_options = list(
+        base_pending
+        .exclude(sender__isnull=True)
+        .exclude(sender='')
+        .values_list('sender', flat=True)
+        .distinct()
+        .order_by('sender')
+    )
+
+    display_emails = (
+        base_pending
+        .only('email_id', 'subject', 'sender', 'snippet', 'received_timestamp', 'status')
         .order_by('-received_timestamp')
     )
+
+    if sender_filter:
+        display_emails = display_emails.filter(sender__iexact=sender_filter)
 
     if search_query:
         display_emails = display_emails.filter(
@@ -681,6 +719,8 @@ def fetch_emails_view(request):
         'email_list': page_obj,
         'total_pending': total_pending,
         'search_query': search_query,
+        'sender_filter': sender_filter,
+        'sender_options': sender_options,
     })
 
 
@@ -845,45 +885,91 @@ def send_task_email_view(request, email_id):
 
 @login_required
 def global_members_list(request):
-    # 1. Fetch base members
-    members = GlobalFundContact.objects.all().order_by('member_group_code')
-    
+    from django.db import connection
+
+    # 1. Fetch base members (only the columns needed for this screen)
+    members_qs = (
+        GlobalFundContact.objects
+        .only('member_group_code', 'member_group_name', 'fund_status')
+        .order_by('member_group_code')
+    )
+
     # 2. Calculate Stats for the Banner
-    total_mg_count = members.count()
-    status_counts = GlobalFundContact.objects.values('fund_status').annotate(
-        count=Count('fund_status')
-    ).order_by('fund_status')
-    
+    total_mg_count = members_qs.count()
+    status_counts = (
+        GlobalFundContact.objects
+        .values('fund_status')
+        .annotate(count=Count('fund_status'))
+        .order_by('fund_status')
+    )
+
     status_summary_parts = []
     for item in status_counts:
         status_name = item['fund_status'] if item['fund_status'] else "Blank"
         status_summary_parts.append(f"{status_name} - {item['count']}")
-        
+
     status_summary_string = "; ".join(status_summary_parts)
 
     # 3. Get unique statuses for the dropdown
-    fund_statuses = GlobalFundContact.objects.values_list('fund_status', flat=True).distinct().order_by('fund_status')
+    fund_statuses = (
+        GlobalFundContact.objects
+        .values_list('fund_status', flat=True)
+        .distinct()
+        .order_by('fund_status')
+    )
 
     # 4. Get filter values
     search_query = request.GET.get('search_query')
     status_filter = request.GET.get('fund_status_filter')
+    marker_filter = (request.GET.get('marker_filter') or 'all').strip()
 
-    # 5. Apply Filters
+    # 5. Apply DB Filters
     if search_query:
-        members = members.filter(
+        members_qs = members_qs.filter(
             Q(member_group_code__icontains=search_query) |
             Q(member_group_name__icontains=search_query)
         )
 
     if status_filter and status_filter != 'all':
-        members = members.filter(fund_status=status_filter)
+        members_qs = members_qs.filter(fund_status=status_filter)
 
-    # 6. Fetch Related Data from separate tables
-    comm_map = {c.member_group_code: c for c in CommunicationsPerson.objects.all()}
-    cbc_map = {c.member_group_code: c for c in Cbc.objects.all()}
+    # 6. Single lightweight lookup for Internal MG codes (O(1) set matching)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT DISTINCT TRIM(UPPER(A_Company_Code)) "
+            "FROM crm_unity.internal_mg_list "
+            "WHERE A_Company_Code IS NOT NULL AND A_Company_Code != ''"
+        )
+        internal_codes = {row[0] for row in cursor.fetchall() if row[0]}
 
-    # --- 🚀 NEW: CSV EXPORT LOGIC ---
-    # If the export button was clicked, generate the CSV using the currently filtered members
+    # Tag & filter by Marker ('Internal' / 'CRM' / 'all')
+    members = []
+    for member in members_qs:
+        code_key = (member.member_group_code or '').strip().upper()
+        member.marker = 'Internal' if code_key in internal_codes else 'CRM'
+        if marker_filter.lower() == 'internal' and member.marker != 'Internal':
+            continue
+        if marker_filter.lower() == 'crm' and member.marker != 'CRM':
+            continue
+        members.append(member)
+
+    # 7. Fetch Related Data (only required columns to keep RAM low)
+    comm_map = {
+        c.member_group_code: c
+        for c in CommunicationsPerson.objects.only(
+            'member_group_code', 'first_name', 'surname',
+            'work_dial_code', 'work_contact_number', 'email_address'
+        )
+    }
+    cbc_map = {
+        c.member_group_code: c
+        for c in Cbc.objects.only(
+            'member_group_code', 'first_name', 'surname',
+            'work_dial_code', 'work_contact_number', 'email_address'
+        )
+    }
+
+    # --- CSV EXPORT LOGIC ---
     if request.GET.get('export') == 'csv':
         response = HttpResponse(content_type='text/csv')
         filename = f"Global_List_{timezone.now().strftime('%Y-%m-%d')}.csv"
@@ -891,7 +977,7 @@ def global_members_list(request):
 
         writer = csv.writer(response)
         writer.writerow([
-            'Group Code', 'Member Group Name', 'Fund Status',
+            'Group Code', 'Marker', 'Member Group Name', 'Fund Status',
             'Comm. Name', 'Comm. Contact', 'Comm. E-mail',
             'CBC Name', 'CBC Contact', 'CBC E-mail'
         ])
@@ -900,7 +986,6 @@ def global_members_list(request):
             comm = comm_map.get(member.member_group_code)
             cbc = cbc_map.get(member.member_group_code)
 
-            # Safely format related data
             comm_name = f"{comm.first_name or ''} {comm.surname or ''}".strip() if comm else "N/A"
             comm_contact = f"{comm.work_dial_code or ''} {comm.work_contact_number or 'N/A'}".strip() if comm else "N/A"
             comm_email = comm.email_address if comm and comm.email_address else "N/A"
@@ -911,6 +996,7 @@ def global_members_list(request):
 
             writer.writerow([
                 member.member_group_code,
+                member.marker,
                 member.member_group_name,
                 member.fund_status,
                 comm_name,
@@ -920,11 +1006,10 @@ def global_members_list(request):
                 cbc_contact,
                 cbc_email
             ])
-            
-        return response
-    # --------------------------------
 
-    # 7. Attach data to the member objects for the template
+        return response
+
+    # 8. Attach related data to the member objects for the template
     for member in members:
         comm = comm_map.get(member.member_group_code)
         member.comm_data = comm
@@ -940,8 +1025,9 @@ def global_members_list(request):
         'fund_statuses': fund_statuses,
         'search_query': search_query,
         'fund_status_filter': status_filter,
-        'total_mg_count': total_mg_count,           
-        'status_summary': status_summary_string,    
+        'marker_filter': marker_filter,
+        'total_mg_count': total_mg_count,
+        'status_summary': status_summary_string,
     }
 
     return render(request, 'global_members_list.html', context)
@@ -971,10 +1057,11 @@ import os
 
 @login_required
 def member_information(request, member_group_code):
+    from django.db import connection
     contact_info = get_object_or_404(GlobalFundContact, member_group_code=member_group_code)
-    
+
     # --- 0. HANDLE FILE DOWNLOADS ---
-    
+
     # Standard Email Download (Supports both Original and Reply via ?action_id=...)
     if request.method == 'GET' and 'download_email_id' in request.GET:
         email_id = request.GET.get('download_email_id')
@@ -1001,22 +1088,19 @@ def member_information(request, member_group_code):
 
     # FUZZY SEARCH DOWNLOAD LOGIC FOR NOTES ATTACHMENTS
     target_param = request.GET.get('download_note_file') or request.GET.get('file')
-    
+
     if request.method == 'GET' and target_param:
         target_filename = urllib.parse.unquote(target_param)
-        
-        print(f"--- DEBUG: Attempting download for: {target_filename} ---")
 
         # 1. Primary Search (Exact/Contains)
         document = MemberDocument.objects.filter(
-            related_member_group_code=member_group_code, 
+            related_member_group_code=member_group_code,
             document_file__icontains=target_filename
         ).first()
-        
+
         # 2. Secondary Search (Fuzzy Fallback for renamed files)
         if not document and len(target_filename) > 10:
             fuzzy_prefix = target_filename[:10]
-            print(f"DEBUG: Exact match failed. Trying fuzzy prefix: {fuzzy_prefix}")
             document = MemberDocument.objects.filter(
                 related_member_group_code=member_group_code,
                 document_file__icontains=fuzzy_prefix
@@ -1030,31 +1114,24 @@ def member_information(request, member_group_code):
                     response['Content-Disposition'] = f'attachment; filename="{target_filename}"'
                     return response
                 else:
-                    print(f"DEBUG ERROR: Physical file missing at {file_path}")
                     messages.error(request, "Database record found, but the file is missing from server storage.")
             except Exception as e:
                 messages.error(request, f"System error during file access: {str(e)}")
         else:
-            db_files = list(MemberDocument.objects.filter(
-                related_member_group_code=member_group_code
-            ).values_list('document_file', flat=True))
-            print(f"--- DATABASE TRACE for {member_group_code} ---")
-            print(f"Looking for: {target_filename}")
-            print(f"Files found in DB for this member: {db_files}")
             messages.error(request, f"Could not locate document record for: {target_filename}")
-            
+
         return redirect(f"/global-members/{member_group_code}/#notes")
 
     # --- START OF POST LOGIC ---
     if request.method == 'POST':
         action = request.POST.get('action')
-        user_display = request.user.username 
-        
+        user_display = request.user.username
+
         if action == 'upload_pdf':
             if 'pdf_file' in request.FILES:
                 uploaded_file = request.FILES['pdf_file']
                 doc_title = request.POST.get('title')
-                
+
                 MemberDocument.objects.create(
                     related_member_group_code=member_group_code,
                     document_file=uploaded_file,
@@ -1087,7 +1164,7 @@ def member_information(request, member_group_code):
                 'agent_name': agent_name,
                 'agent_title': agent_title
             })
-            
+
             full_body_content = f"<div>{body_content}</div><br>{signature_html}"
 
             response = OutlookGraphService.send_outlook_email(
@@ -1103,7 +1180,7 @@ def member_information(request, member_group_code):
 
             if response.get('success'):
                 real_outlook_id = response.get('id') or f"DIRECT-{int(timezone.now().timestamp())}"
-                
+
                 DirectEmailLog.objects.create(
                     member_group_code=member_group_code,
                     subject=subject,
@@ -1112,7 +1189,7 @@ def member_information(request, member_group_code):
                     bcc_recipients=bcc_recipients,
                     body_content=full_body_content,
                     sent_by_user=request.user,
-                    outlook_message_id=real_outlook_id, 
+                    outlook_message_id=real_outlook_id,
                     sent_at=timezone.now(),
                     action_type=action_log_type
                 )
@@ -1139,7 +1216,7 @@ def member_information(request, member_group_code):
                             is_inline=False,
                             file_path=rel_p
                         )
-                
+
                 att_names = ", ".join([f.name for f in attachments]) if attachments else "None"
                 sent_now = timezone.localtime(timezone.now()) if timezone.is_aware(timezone.now()) else timezone.now()
                 note_summary = (
@@ -1168,7 +1245,7 @@ def member_information(request, member_group_code):
             attached_filename = None
             if 'note_file' in request.FILES:
                 uploaded_file = request.FILES['note_file']
-                attached_filename = uploaded_file.name 
+                attached_filename = uploaded_file.name
                 MemberDocument.objects.create(
                     related_member_group_code=member_group_code,
                     document_file=uploaded_file,
@@ -1182,14 +1259,23 @@ def member_information(request, member_group_code):
                 notes=request.POST.get('note_content'),
                 communication_type=request.POST.get('communication_type'),
                 action_notes=request.POST.get('action_notes'),
-                attached_file_name=attached_filename, 
-                user=user_display, 
+                attached_file_name=attached_filename,
+                user=user_display,
                 date=timezone.now()
             )
             messages.success(request, 'Note saved.')
             return redirect(f"/global-members/{member_group_code}/#notes")
 
         return redirect('member_information', member_group_code=member_group_code)
+
+    # --- MARKER LOOKUP (Internal vs CRM) ---
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT 1 FROM crm_unity.internal_mg_list "
+            "WHERE TRIM(UPPER(A_Company_Code)) = %s LIMIT 1",
+            [(member_group_code or '').strip().upper()]
+        )
+        member_marker = 'Internal' if cursor.fetchone() else 'CRM'
 
     # --- DATA RETRIEVAL ---
     personnel_data = {
@@ -1207,28 +1293,40 @@ def member_information(request, member_group_code):
     }
 
     combined_email_log = []
-    # Order original delegated emails newest-first, then group each original's replies right underneath it chronologically
-    delegated_items = CrmDelegateTo.objects.filter(member_group_code=member_group_code).order_by('-received_timestamp')
-    related_email_ids = [item.email_id for item in delegated_items]
-    inbox_records = CrmInbox.objects.filter(email_id__in=related_email_ids)
-    inbox_map = {email.email_id: email.received_timestamp for email in inbox_records}
+    # Lightweight metadata-only query (never loads heavy body_html into RAM)
+    delegated_items = list(
+        CrmDelegateTo.objects
+        .filter(member_group_code=member_group_code)
+        .exclude(status='Purged')
+        .only('email_id', 'subject', 'delegated_to', 'delegated_by', 'status', 'received_timestamp')
+        .order_by('-received_timestamp')
+    )
+    related_email_ids = [item.email_id for item in delegated_items if item.email_id]
 
-    # Pre-fetch all replies for these threads ordered chronologically (oldest reply to newest reply under its parent)
-    threaded_replies = CrmDelegateAction.objects.filter(
-        task_email_id__in=related_email_ids,
-        action_type='REPLY_SENT'
-    ).order_by('action_timestamp')
+    inbox_map = dict(
+        CrmInbox.objects.filter(email_id__in=related_email_ids)
+        .values_list('email_id', 'received_timestamp')
+    ) if related_email_ids else {}
+
+    # Pre-fetch all replies for these threads ordered chronologically (without heavy body HTML)
+    threaded_replies = (
+        CrmDelegateAction.objects
+        .filter(task_email_id__in=related_email_ids, action_type='REPLY_SENT')
+        .only('id', 'task_email_id', 'action_timestamp', 'related_subject', 'action_user')
+        .order_by('action_timestamp')
+    ) if related_email_ids else []
 
     replies_by_parent = {}
     for reply in threaded_replies:
         replies_by_parent.setdefault(reply.task_email_id, []).append(reply)
 
     # Pre-fetch completion timestamps for completed original tasks
-    completion_actions = CrmDelegateAction.objects.filter(
-        task_email_id__in=related_email_ids,
-        action_type='complete'
-    ).order_by('action_timestamp')
-    completion_map = {act.task_email_id: act.action_timestamp for act in completion_actions}
+    completion_map = dict(
+        CrmDelegateAction.objects
+        .filter(task_email_id__in=related_email_ids, action_type='complete')
+        .order_by('action_timestamp')
+        .values_list('task_email_id', 'action_timestamp')
+    ) if related_email_ids else {}
 
     for item in delegated_items:
         # 1. Append the ORIGINAL incoming email first
@@ -1268,15 +1366,22 @@ def member_information(request, member_group_code):
         if n.communication_type == 'Sent E-mail' and n.notes and ('<' in n.notes):
             # Strip any legacy HTML body appended after the Attachments: line on older notes
             n.notes = re.sub(r'(Attachments:[^\n<]*)\s*<.*', r'\1', n.notes, flags=re.DOTALL).strip()
-    direct_emails = DirectEmailLog.objects.filter(member_group_code=member_group_code).order_by('-sent_at')
+
+    direct_emails = (
+        DirectEmailLog.objects
+        .filter(member_group_code=member_group_code)
+        .defer('body_content')
+        .order_by('-sent_at')
+    )
     documents = MemberDocument.objects.filter(related_member_group_code=member_group_code).order_by('-uploaded_at')
 
     context = {
         'contact_info': contact_info,
+        'member_marker': member_marker,
         **personnel_data,
         'notes': notes,
         'documents': documents,
-        'combined_email_log': combined_email_log, 
+        'combined_email_log': combined_email_log,
         'direct_emails': direct_emails,
     }
 
@@ -1586,9 +1691,10 @@ def import_global_data(request):
 @login_required
 def tasks_view(request):
     """
-    EMAIL DASHBOARD: 
-    Manager (omega) sees ALL delegated tasks (Delegated AND Completed).
-    Agents see ONLY tasks assigned to them.
+    HIGH-PERFORMANCE DELEGATED TASKS LOG:
+    Manager (omega) sees ALL active ('Delegated') tasks.
+    Agents see ONLY active ('Delegated') tasks assigned to them.
+    Uses lightweight .values() queries so heavy body_html and historical Completed rows are never loaded into RAM.
     """
     CATEGORY_CHOICES = {
         '0': '0. No Action Required',
@@ -1605,40 +1711,61 @@ def tasks_view(request):
         '11': '11. Report Back',
         '12': '12. Broker Investigations',
         '13': '13. General',
-        '14': '14. Other'
+        '14': '14. Other',
+        '15': '15. FICA and DD',
     }
 
-    VISIBLE_STATUSES = ['Delegated', 'Completed']
+    base_qs = CrmDelegateTo.objects.filter(status='Delegated')
+    if request.user.username.lower() != 'omega':
+        base_qs = base_qs.filter(delegated_to=request.user.username)
 
-    if request.user.username.lower() == 'omega':
-        tasks_qs = CrmDelegateTo.objects.filter(status__in=VISIBLE_STATUSES).order_by('-received_timestamp')
-    else:
-        tasks_qs = CrmDelegateTo.objects.filter(
-            delegated_to=request.user.username, 
-            status__in=VISIBLE_STATUSES
-        ).order_by('-received_timestamp')
-    
-    related_email_ids = [t.email_id for t in tasks_qs]
-    inbox_records = CrmInbox.objects.filter(email_id__in=related_email_ids)
-    inbox_map = {email.email_id: email for email in inbox_records}
+    tasks_rows = list(
+        base_qs
+        .values(
+            'email_id',
+            'subject',
+            'sender',
+            'member_group_code',
+            'received_timestamp',
+            'category',
+            'type',
+            'status',
+            'delegated_to',
+        )
+        .order_by('-received_timestamp')
+    )
+
+    related_email_ids = [t['email_id'] for t in tasks_rows if t.get('email_id')]
+
+    inbox_map = {
+        row['email_id']: row
+        for row in CrmInbox.objects.filter(email_id__in=related_email_ids).values(
+            'email_id', 'received_timestamp', 'sender'
+        )
+    } if related_email_ids else {}
 
     display_tasks = []
-    for t in tasks_qs:
-        inbox_item = inbox_map.get(t.email_id)
-        raw_cat = str(t.category).strip() if t.category else ""
-        display_category = CATEGORY_CHOICES.get(raw_cat, t.category)
-        
+    for t in tasks_rows:
+        eid = t['email_id']
+        inbox_item = inbox_map.get(eid)
+        raw_cat = str(t['category'] or '').strip()
+        display_category = (
+            CATEGORY_CHOICES.get(raw_cat)
+            or CATEGORY_CHOICES.get(raw_cat.rstrip('.'))
+            or t['category']
+        )
+
         display_tasks.append({
-            'subject': t.subject,
-            'email_id': t.email_id,
-            'member_group_code': t.member_group_code,
-            'arrival_timestamp': inbox_item.received_timestamp if inbox_item else None,
-            'sender': inbox_item.sender if inbox_item else "Unknown Sender",
-            'delegation_timestamp': t.received_timestamp,
+            'subject': t['subject'],
+            'email_id': eid,
+            'member_group_code': t['member_group_code'],
+            'arrival_timestamp': inbox_item['received_timestamp'] if inbox_item else None,
+            'sender': (inbox_item['sender'] if inbox_item and inbox_item.get('sender') else t.get('sender')) or "Unknown Sender",
+            'delegation_timestamp': t['received_timestamp'],
             'category': display_category,
-            'enquiry_type': t.type, 
-            'status': t.status,
-            'delegated_to': t.delegated_to
+            'enquiry_type': t['type'],
+            'status': t['status'],
+            'delegated_to': t['delegated_to'],
         })
 
     return render(request, 'tasks.html', {'delegated_tasks': display_tasks})

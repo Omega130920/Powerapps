@@ -21,9 +21,9 @@
 
     .log-container {
         width: 100%;
-        max-width: 1400px; 
-        height: 85vh; 
-        margin: 10px auto; 
+        max-width: 1400px;
+        height: 85vh;
+        margin: 10px auto;
         padding: 20px;
         background-color: #ffffff;
         border-radius: 8px;
@@ -58,13 +58,14 @@
         flex-shrink: 0;
     }
     .log-header h1 { margin: 0; color: #1b5e20; font-size: 24px; }
-    
-    .log-controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    
+
+    .log-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
     .search-form {
         display: flex;
         gap: 6px;
         align-items: center;
+        flex-wrap: wrap;
         margin: 0;
     }
 
@@ -72,18 +73,20 @@
         padding: 8px 12px;
         border: 1px solid #ccc;
         border-radius: 4px;
-        width: 280px;
+        width: 240px;
         font-size: 14px;
     }
 
-    /* Style for new dropdown */
-    #date_sort_filter {
+    #date_sort_filter, #sender_filter {
         padding: 8px;
         border: 1px solid #ccc;
         border-radius: 4px;
         font-size: 14px;
         background-color: white;
         cursor: pointer;
+    }
+    #sender_filter {
+        max-width: 230px;
     }
 
     .table-wrapper {
@@ -98,7 +101,7 @@
         border-collapse: collapse;
         table-layout: fixed;
     }
-    
+
     .task-table th {
         background-color: #43a047;
         color: white;
@@ -122,7 +125,7 @@
 
     .task-table tr:nth-child(even) { background-color: #f9fbe7; }
     .task-table tr.clickable-row:hover { background-color: #e8f5e9; cursor: pointer; }
-    
+
     .btn {
         padding: 8px 16px;
         border-radius: 5px;
@@ -172,8 +175,6 @@
         background-color: #cccccc;
         pointer-events: none;
     }
-
-    #hidden_refresher { display: none; }
 </style>
 </head>
 <body>
@@ -202,15 +203,21 @@
             </select>
 
             <form method="GET" class="search-form">
+                <select name="sender" id="sender_filter" title="Filter by From address">
+                    <option value="">All Senders (From)</option>
+                    {% for addr in sender_options %}
+                        <option value="{{ addr }}" {% if addr == sender_filter %}selected{% endif %}>{{ addr }}</option>
+                    {% endfor %}
+                </select>
                 <input type="text" name="search" id="search_input" value="{{ search_query|default:'' }}" placeholder="🔍 Search all pending emails..." autofocus>
                 <button type="submit" class="btn" style="background-color: #43a047; color: white;">Search</button>
-                <a href="{% url 'fetch_emails' %}" id="clear_search_btn" class="btn" style="background-color: #757575; color: white; {% if not search_query %}display: none;{% endif %}">Clear</a>
+                <a href="{% url 'fetch_emails' %}" id="clear_search_btn" class="btn" style="background-color: #757575; color: white; {% if not search_query and not sender_filter %}display: none;{% endif %}">Clear</a>
             </form>
 
             <p style="margin: 0; font-size: 14px; color: #555;">Total Pending: <strong id="pending_count">{{ total_pending }}</strong></p>
         </div>
     </div>
-    
+
     <div class="table-wrapper">
         <table class="task-table" id="main_table">
             <thead>
@@ -219,7 +226,7 @@
                     <th style="width: 20%;" onclick="sortInboxTable(1)">From <i class="fas fa-sort"></i></th>
                     <th style="width: 15%;" onclick="sortInboxTable(2)">Received Date <i class="fas fa-sort"></i></th>
                     <th style="width: 15%;" onclick="sortInboxTable(3)">Status <i class="fas fa-sort"></i></th>
-                    <th style="width: 15%;">Action</th> 
+                    <th style="width: 15%;">Action</th>
                 </tr>
             </thead>
             <tbody id="table_body">
@@ -241,8 +248,8 @@
                 {% empty %}
                 <tr class="no-emails">
                     <td colspan="5" style="text-align: center; padding: 30px; color: #777;">
-                        {% if search_query %}
-                            No pending emails found matching "<strong>{{ search_query }}</strong>".
+                        {% if search_query or sender_filter %}
+                            No pending emails found matching your current filter.
                         {% else %}
                             No pending emails found in the live inbox.
                         {% endif %}
@@ -260,13 +267,13 @@
         </div>
         <div class="pagination-controls">
             {% if email_list.has_previous %}
-                <a href="?page={{ email_list.previous_page_number }}{% if search_query %}&search={{ search_query|urlencode }}{% endif %}" class="page-btn">← Previous</a>
+                <a href="?page={{ email_list.previous_page_number }}{% if search_query %}&search={{ search_query|urlencode }}{% endif %}{% if sender_filter %}&sender={{ sender_filter|urlencode }}{% endif %}" class="page-btn">← Previous</a>
             {% else %}
                 <span class="page-btn disabled">← Previous</span>
             {% endif %}
 
             {% if email_list.has_next %}
-                <a href="?page={{ email_list.next_page_number }}{% if search_query %}&search={{ search_query|urlencode }}{% endif %}" class="page-btn">Next →</a>
+                <a href="?page={{ email_list.next_page_number }}{% if search_query %}&search={{ search_query|urlencode }}{% endif %}{% if sender_filter %}&sender={{ sender_filter|urlencode }}{% endif %}" class="page-btn">Next →</a>
             {% else %}
                 <span class="page-btn disabled">Next →</span>
             {% endif %}
@@ -274,44 +281,44 @@
     </div>
 </div>
 
-<iframe id="hidden_refresher" src="{{ request.path }}{% if request.GET.page or search_query %}?{% if request.GET.page %}page={{ request.GET.page }}{% endif %}{% if request.GET.page and search_query %}&{% endif %}{% if search_query %}search={{ search_query|urlencode }}{% endif %}{% endif %}"></iframe>
-
 <script>
 let sortOrder = {}; // Tracks ASC/DESC for each column
 
 function sortInboxTable(n) {
     const tableBody = document.getElementById("table_body");
     const rows = Array.from(tableBody.querySelectorAll("tr:not(.no-emails)"));
-    
+
     sortOrder[n] = !sortOrder[n];
     const isAscending = sortOrder[n];
 
     rows.sort((rowA, rowB) => {
         const cellA = rowA.cells[n];
         const cellB = rowB.cells[n];
-        
+
         const sortValA = cellA.getAttribute('data-sort');
         const sortValB = cellB.getAttribute('data-sort');
-        
+
         if (sortValA && sortValB) {
             return isAscending ? sortValA - sortValB : sortValB - sortValA;
         }
 
-        let textA = cellA.innerText.trim().toLowerCase();
-        let textB = cellB.innerText.trim().toLowerCase();
+        let textA = cellA.textContent.trim().toLowerCase();
+        let textB = cellB.textContent.trim().toLowerCase();
         return isAscending ? textA.localeCompare(textB) : textB.localeCompare(textA);
     });
 
-    rows.forEach(row => tableBody.appendChild(row));
+    const fragment = document.createDocumentFragment();
+    rows.forEach(row => fragment.appendChild(row));
+    tableBody.appendChild(fragment);
 }
 
 document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('search_input');
+    const senderFilter = document.getElementById('sender_filter');
     const clearSearchBtn = document.getElementById('clear_search_btn');
     const tableBody = document.getElementById('table_body');
     const totalDisplay = document.getElementById('pending_count');
     const paginationContainer = document.querySelector('.pagination-container');
-    const iframe = document.getElementById('hidden_refresher');
     const dateSortFilter = document.getElementById('date_sort_filter');
     const syncBtn = document.getElementById('sync_btn');
 
@@ -338,20 +345,22 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    // 1. LIVE FULL-DATABASE SEARCH (queries MySQL across ALL pending pages as you type)
-    async function runServerSearch(queryText) {
+    function buildFilterUrl() {
+        const params = new URLSearchParams();
+        const q = searchInput ? searchInput.value.trim() : '';
+        const s = senderFilter ? senderFilter.value.trim() : '';
+        if (q) params.set('search', q);
+        if (s) params.set('sender', s);
+        return params.toString()
+            ? `${window.location.pathname}?${params.toString()}`
+            : window.location.pathname;
+    }
+
+    async function fetchAndUpdateInbox(targetUrl, updateHistory = false) {
         if (activeFetchController) {
             activeFetchController.abort();
         }
         activeFetchController = new AbortController();
-
-        const params = new URLSearchParams();
-        if (queryText) {
-            params.set('search', queryText);
-        }
-        const targetUrl = params.toString()
-            ? `${window.location.pathname}?${params.toString()}`
-            : window.location.pathname;
 
         try {
             const resp = await fetch(targetUrl, { signal: activeFetchController.signal });
@@ -364,31 +373,39 @@ document.addEventListener('DOMContentLoaded', function() {
             const newPagination = doc.querySelector('.pagination-container');
 
             if (newBody) tableBody.innerHTML = newBody.innerHTML;
-            if (newCount) totalDisplay.innerText = newCount.innerText;
+            if (newCount) totalDisplay.textContent = newCount.textContent;
             if (newPagination && paginationContainer) {
                 paginationContainer.innerHTML = newPagination.innerHTML;
             }
             if (clearSearchBtn) {
-                clearSearchBtn.style.display = queryText ? 'inline-block' : 'none';
+                const hasFilter = (searchInput && searchInput.value.trim()) || (senderFilter && senderFilter.value.trim());
+                clearSearchBtn.style.display = hasFilter ? 'inline-block' : 'none';
             }
-
-            // Keep URL and background refresher synced to the active search
-            window.history.replaceState({}, '', targetUrl);
-            if (iframe) iframe.src = targetUrl;
+            if (updateHistory) {
+                window.history.replaceState({}, '', targetUrl);
+            }
 
             applyCurrentSort();
         } catch (err) {
             if (err.name !== 'AbortError') {
-                console.warn("Live server search error:", err);
+                console.warn("Inbox update error:", err);
             }
         }
     }
 
+    // 1. LIVE FULL-DATABASE SEARCH & FROM DROPDOWN FILTER
     if (searchInput) {
         searchInput.addEventListener('input', function() {
-            const q = this.value.trim();
             clearTimeout(searchDebounceTimer);
-            searchDebounceTimer = setTimeout(() => runServerSearch(q), 400);
+            searchDebounceTimer = setTimeout(() => {
+                fetchAndUpdateInbox(buildFilterUrl(), true);
+            }, 400);
+        });
+    }
+
+    if (senderFilter) {
+        senderFilter.addEventListener('change', function() {
+            fetchAndUpdateInbox(buildFilterUrl(), true);
         });
     }
 
@@ -397,32 +414,12 @@ document.addEventListener('DOMContentLoaded', function() {
         dateSortFilter.addEventListener('change', applyCurrentSort);
     }
 
-    // 3. SILENT BACKGROUND REFRESH (preserves current search & page)
-    if (iframe) {
-        iframe.onload = function() {
-            try {
-                const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-                const newBody = iframeDoc.getElementById('table_body');
-                const newCount = iframeDoc.getElementById('pending_count');
-                const newPagination = iframeDoc.querySelector('.pagination-container');
-
-                if (newBody) tableBody.innerHTML = newBody.innerHTML;
-                if (newCount) totalDisplay.innerText = newCount.innerText;
-                if (newPagination && paginationContainer) {
-                    paginationContainer.innerHTML = newPagination.innerHTML;
-                }
-                applyCurrentSort();
-            } catch (e) {
-                console.warn("Background refresh error:", e);
-            }
-        };
-
-        setInterval(function() {
-            if (document.activeElement !== searchInput) {
-                iframe.contentWindow.location.reload();
-            }
-        }, 30000);
-    }
+    // 3. SILENT BACKGROUND REFRESH (every 2 minutes, only when tab is visible and user isn't typing)
+    setInterval(function() {
+        if (!document.hidden && document.activeElement !== searchInput) {
+            fetchAndUpdateInbox(window.location.href, false);
+        }
+    }, 120000);
 });
 </script>
 

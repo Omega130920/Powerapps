@@ -12,6 +12,7 @@ from crm_core.services.outlook_graph_service import OutlookGraphService
 
 logger = logging.getLogger(__name__)
 
+
 def extract_addresses(recipient_list):
     """Safely extracts comma-separated email addresses from Microsoft Graph recipient array."""
     if not recipient_list or not isinstance(recipient_list, list):
@@ -49,9 +50,16 @@ def download_and_link_attachments(email_id, body_html, received_dt=None, target_
     if not att_list:
         return body_html or "", False
 
-    rel_dir, abs_dir = _get_email_storage_dir(email_id, received_dt)
+    rel_dir, _ = _get_email_storage_dir(email_id, received_dt)
     updated_html = body_html or ""
+    body_lower = updated_html.lower()
     has_non_inline = False
+
+    # Single query to fetch any already-downloaded attachments for this email
+    existing_map = {
+        att.attachment_id: att
+        for att in CrmEmailAttachment.objects.filter(email_id=email_id).only('id', 'attachment_id', 'is_inline')
+    }
 
     for att in att_list:
         att_id = att.get('id')
@@ -63,13 +71,11 @@ def download_and_link_attachments(email_id, body_html, received_dt=None, target_
         content_id = (att.get('contentId') or '').strip('<>').strip()
         raw_is_inline = bool(att.get('isInline', False))
         # Only hide from attachment gallery if it's genuinely an inline CID image embedded in the HTML body
-        is_inline = bool(raw_is_inline and content_id and (content_id.lower() in (body_html or '').lower()))
-        content_id = (att.get('contentId') or '').strip('<>').strip()
+        is_inline = bool(raw_is_inline and content_id and (content_id.lower() in body_lower))
         content_type = att.get('contentType') or 'application/octet-stream'
         size = int(att.get('size') or 0)
 
-        # Check if already downloaded locally
-        existing_att = CrmEmailAttachment.objects.filter(email_id=email_id, attachment_id=att_id).first()
+        existing_att = existing_map.get(att_id)
         if not existing_att:
             rel_file_path = os.path.join(rel_dir, f"{att_id[:10]}_{safe_name}").replace('\\', '/')
             abs_file_path = os.path.join(settings.MEDIA_ROOT, rel_file_path)
@@ -93,6 +99,7 @@ def download_and_link_attachments(email_id, body_html, received_dt=None, target_
                         content_id=content_id,
                         file_path=rel_file_path
                     )
+                    existing_map[att_id] = existing_att
                 except Exception as e:
                     logger.error(f"Failed writing attachment {att_id} for email {email_id}: {e}")
 
@@ -111,7 +118,7 @@ def download_and_link_attachments(email_id, body_html, received_dt=None, target_
 
 def download_raw_eml_to_disk(email_id, received_dt=None, target_email=None):
     """Streams the raw MIME (.eml) file from Graph to local disk once during sync."""
-    rel_dir, abs_dir = _get_email_storage_dir(email_id, received_dt)
+    rel_dir, _ = _get_email_storage_dir(email_id, received_dt)
     rel_eml_path = os.path.join(rel_dir, "original_message.eml").replace('\\', '/')
     abs_eml_path = os.path.join(settings.MEDIA_ROOT, rel_eml_path)
 
@@ -195,9 +202,19 @@ def ingest_single_email_from_graph(msg_or_id, target_email=None):
     # Download raw .eml backup to local disk
     eml_path = download_raw_eml_to_disk(email_id, received_dt=local_date, target_email=target_email)
 
-    # Check if this email has already been delegated/recycled/completed so we NEVER reset its status to 'Pending'
-    existing_delegation = CrmDelegateTo.objects.filter(email_id=email_id).first()
-    existing_inbox = CrmInbox.objects.filter(email_id=email_id).first()
+    # Lightweight status check (never loads heavy body_html into RAM)
+    existing_delegation = (
+        CrmDelegateTo.objects
+        .filter(email_id=email_id)
+        .only('status', 'delegated_to', 'delegated_by', 'member_group_code')
+        .first()
+    )
+    existing_inbox = (
+        CrmInbox.objects
+        .filter(email_id=email_id)
+        .only('status')
+        .first()
+    )
 
     inbox_defaults = {
         'subject': msg.get('subject') or 'No Subject',
@@ -219,7 +236,7 @@ def ingest_single_email_from_graph(msg_or_id, target_email=None):
         inbox_defaults['delegated_to'] = existing_delegation.delegated_to
         inbox_defaults['delegated_by'] = existing_delegation.delegated_by
         inbox_defaults['member_group_code'] = existing_delegation.member_group_code
-    elif existing_inbox and existing_inbox.status and existing_inbox.status != 'Pending':
+    elif existing_inbox and existing_inbox.status and existing_inbox.status not in ('Pending', 'New'):
         inbox_defaults['status'] = existing_inbox.status
 
     inbox_entry, _ = CrmInbox.objects.update_or_create(
@@ -249,12 +266,12 @@ class Command(BaseCommand):
         parser.add_argument(
             '--limit',
             type=int,
-            default=300,
+            default=100,
             help='Maximum number of recent Outlook Inbox messages to scan (follows @odata.nextLink pages).'
         )
 
     def handle(self, *args, **options):
-        max_messages = options.get('limit', 300)
+        max_messages = options.get('limit', 100)
         self.stdout.write(f"Starting Outlook email synchronization (scanning latest {max_messages} inbox messages)...")
 
         inbox_data = OutlookGraphService.fetch_inbox_messages_paginated(max_messages=max_messages, page_size=100)
@@ -265,17 +282,26 @@ class Command(BaseCommand):
             return
 
         emails = inbox_data.get('value', [])
+        batch_ids = [msg.get('id') for msg in emails if msg.get('id')]
 
+        if not batch_ids:
+            self.stdout.write(self.style.SUCCESS("Sync complete: 0 emails returned by Graph."))
+            return
+
+        # Query ONLY the IDs in the current Graph batch (zero full-table scans)
         fully_synced_ids = set(
-            CrmInbox.objects.filter(is_fully_synced=True).values_list('email_id', flat=True)
+            CrmInbox.objects.filter(email_id__in=batch_ids, is_fully_synced=True).values_list('email_id', flat=True)
         )
         already_delegated_ids = set(
-            CrmDelegateTo.objects.values_list('email_id', flat=True)
+            CrmDelegateTo.objects.filter(email_id__in=batch_ids).values_list('email_id', flat=True)
         )
 
-        # Ensure any CrmInbox row already in CrmDelegateTo is not stuck on 'Pending'
+        # Heal only batch IDs that are already in CrmDelegateTo
         if already_delegated_ids:
-            CrmInbox.objects.filter(email_id__in=already_delegated_ids, status='Pending').update(status='Delegated')
+            CrmInbox.objects.filter(
+                email_id__in=already_delegated_ids,
+                status__in=['Pending', 'New']
+            ).update(status='Delegated')
 
         new_count = 0
         failed_count = 0
