@@ -8,27 +8,52 @@
     <!-- 🟢 ADDED: FontAwesome for the CSV Icon -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
     <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+
         body {
             font-family: sans-serif;
             background: linear-gradient(to bottom, #d1e2c4, #d1e2c4);
-            margin: 7px;
+            padding: 7px;
+            box-sizing: border-box;
             color: #333;
             line-height: 1.4;
-        }
-
-        h1 {
-            color: #1b5e20;
-            text-align: center;
-            margin-bottom: 20px;
-            font-size: 2.2em;
         }
 
         .container {
             width: 100%;
             max-width: 100%;
+            height: 100%;
             margin: auto;
             display: flex;
             flex-direction: column;
+            overflow: hidden;
+        }
+
+        .frozen-top {
+            flex-shrink: 0;
+        }
+
+        h1 {
+            color: #1b5e20;
+            text-align: center;
+            margin: 8px 0 12px 0;
+            font-size: 2.1em;
+        }
+
+        .status-banner {
+            background-color: white;
+            border: 1px solid #000;
+            padding: 6px 10px;
+            margin-bottom: 12px;
+            font-family: sans-serif;
+            font-size: 14px;
+            width: 100%;
+            box-sizing: border-box;
         }
 
         .controls-container {
@@ -37,9 +62,9 @@
             align-items: flex-end;
             flex-wrap: wrap;
             gap: 12px;
-            margin-bottom: 15px;
+            margin-bottom: 10px;
             background: rgba(255, 255, 255, 0.3);
-            padding: 15px;
+            padding: 12px 15px;
             border-radius: 8px;
         }
 
@@ -99,7 +124,7 @@
             height: 38px;
             transition: background-color 0.3s ease;
         }
-        
+
         /* 🟢 ADDED: Export Button Styling */
         .export-btn {
             padding: 0 15px;
@@ -119,28 +144,41 @@
             background-color: #0e3512;
         }
 
+        .table-wrapper {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            border: 1px solid #c3e6cb;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+            background-color: #f0fff0;
+        }
+
         table {
             width: 100%;
-            table-layout: fixed; 
-            border-collapse: collapse;
-            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
-            border-radius: 5px;
+            table-layout: fixed;
+            border-collapse: separate;
+            border-spacing: 0;
             background-color: #f0fff0;
-            border: 1px solid #c3e6cb;
-            font-size: 0.72em; 
+            font-size: 0.72em;
         }
 
         thead th {
+            position: sticky;
+            top: 0;
+            z-index: 10;
             background-color: #43a047;
             color: white;
             padding: 8px 4px;
             text-align: left;
             font-weight: bold;
-            border: 1px solid #388e3c;
+            border-right: 1px solid #388e3c;
+            border-bottom: 1px solid #388e3c;
             word-wrap: break-word;
-            white-space: normal; 
+            white-space: normal;
             vertical-align: bottom;
         }
+        thead th:last-child { border-right: none; }
 
         th:nth-child(1) { width: 7%; }  /* Group Code */
         th:nth-child(2) { width: 6%; }  /* Marker */
@@ -178,10 +216,12 @@
 
         tbody td {
             padding: 6px 4px;
-            border: 1px solid #aed581;
-            word-break: break-all; 
+            border-right: 1px solid #aed581;
+            border-bottom: 1px solid #aed581;
+            word-break: break-all;
             vertical-align: top;
         }
+        tbody td:last-child { border-right: none; }
 
         tbody tr:nth-child(even) { background-color: #e6ffe6; }
         tbody tr[data-member-code]:hover { background-color: #ccffcc; cursor: pointer; }
@@ -196,107 +236,116 @@
 </head>
 <body>
     <div class="container">
-        <h1>Global List</h1>
-        
-        <!-- Top Status Summary Banner -->
-        <div style="background-color: white; border: 1px solid #000; padding: 6px 10px; margin-bottom: 20px; font-family: sans-serif; font-size: 14px; width: 100%; box-sizing: border-box;">
-            <div style="border-bottom: 1px solid #000; padding-bottom: 4px; margin-bottom: 4px;">
-                Total MG Count: {{ total_mg_count }}
+        <div class="frozen-top">
+            <h1>Global List</h1>
+
+            <!-- Top Status Summary Banner -->
+            <div class="status-banner">
+                <div style="border-bottom: 1px solid #000; padding-bottom: 4px; margin-bottom: 4px;">
+                    Total MG Count: {{ total_mg_count }}
+                </div>
+                <div>
+                    {{ status_summary }}
+                </div>
             </div>
-            <div>
-                {{ status_summary }}
+
+            <div class="controls-container">
+                <a href="{% url 'dashboard' %}" class="return-button">Back to Home</a>
+
+                <form method="get" class="search-form" id="search-form">
+                    <div class="filter-group">
+                        <span class="filter-label">Search Member:</span>
+                        <input type="text" name="search_query" id="search-input" placeholder="Name or Code..." value="{{ search_query|default:'' }}">
+                    </div>
+
+                    <div class="filter-group">
+                        <span class="filter-label">Fund Status:</span>
+                        <select name="fund_status_filter" id="status-filter">
+                            <option value="all">All Statuses</option>
+                            {% for status in fund_statuses %}
+                                <option value="{{ status }}" {% if status == fund_status_filter %}selected{% endif %}>{{ status }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <span class="filter-label">Marker:</span>
+                        <select name="marker_filter" id="marker-filter">
+                            <option value="all" {% if not marker_filter or marker_filter == 'all' %}selected{% endif %}>All Markers</option>
+                            <option value="CRM" {% if marker_filter == 'CRM' %}selected{% endif %}>CRM</option>
+                            <option value="Internal" {% if marker_filter == 'Internal' %}selected{% endif %}>Internal</option>
+                        </select>
+                    </div>
+
+                    <button type="submit" class="filter-btn">Apply Filter</button>
+
+                    <!-- 🟢 ADDED: Export Button inside the form to preserve filters -->
+                    <button type="submit" name="export" value="csv" class="export-btn">
+                        <i class="fas fa-file-csv"></i> Export Table
+                    </button>
+                </form>
             </div>
         </div>
-        
-        <div class="controls-container">
-            <a href="{% url 'dashboard' %}" class="return-button">Back to Home</a>
-            
-            <form method="get" class="search-form" id="search-form">
-                <div class="filter-group">
-                    <span class="filter-label">Search Member:</span>
-                    <input type="text" name="search_query" id="search-input" placeholder="Name or Code..." value="{{ search_query|default:'' }}">
-                </div>
-                
-                <div class="filter-group">
-                    <span class="filter-label">Fund Status:</span>
-                    <select name="fund_status_filter" id="status-filter">
-                        <option value="all">All Statuses</option>
-                        {% for status in fund_statuses %}
-                            <option value="{{ status }}" {% if status == fund_status_filter %}selected{% endif %}>{{ status }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
 
-                <div class="filter-group">
-                    <span class="filter-label">Marker:</span>
-                    <select name="marker_filter" id="marker-filter">
-                        <option value="all" {% if not marker_filter or marker_filter == 'all' %}selected{% endif %}>All Markers</option>
-                        <option value="CRM" {% if marker_filter == 'CRM' %}selected{% endif %}>CRM</option>
-                        <option value="Internal" {% if marker_filter == 'Internal' %}selected{% endif %}>Internal</option>
-                    </select>
-                </div>
-                
-                <button type="submit" class="filter-btn">Apply Filter</button>
-                
-                <!-- 🟢 ADDED: Export Button inside the form to preserve filters -->
-                <button type="submit" name="export" value="csv" class="export-btn">
-                    <i class="fas fa-file-csv"></i> Export Table
-                </button>
-            </form>
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Group Code</th>
+                        <th>Marker</th>
+                        <th>Member Group Name</th>
+                        <th>Fund Status</th>
+                        <th class="col-comm">Comm. Name</th>
+                        <th class="col-comm">Comm. Contact</th>
+                        <th class="col-comm">Comm. E-mail</th>
+                        <th class="col-cbc">CBC Name</th>
+                        <th class="col-cbc">CBC Contact</th>
+                        <th class="col-cbc">CBC E-mail</th>
+                    </tr>
+                </thead>
+                <tbody id="member-table-body">
+                    {% for member in members %}
+                    <tr data-member-code="{{ member.member_group_code }}">
+                        <td>{{ member.member_group_code }}</td>
+                        <td>
+                            <span class="marker-badge {% if member.marker == 'Internal' %}marker-internal{% else %}marker-crm{% endif %}">
+                                {{ member.marker|default:'CRM' }}
+                            </span>
+                        </td>
+                        <td>{{ member.member_group_name }}</td>
+                        <td>{{ member.fund_status }}</td>
+
+                        {# Communication Details #}
+                        <td>{{ member.comm_full_name|default:'N/A' }}</td>
+                        <td>{{ member.comm_data.work_dial_code|default:'' }} {{ member.comm_data.work_contact_number|default:'N/A' }}</td>
+                        <td>{{ member.comm_data.email_address|default:'N/A' }}</td>
+
+                        {# CBC Details #}
+                        <td>{{ member.cbc_data.first_name|default:'' }} {{ member.cbc_data.surname|default:'N/A' }}</td>
+                        <td>{{ member.cbc_data.work_dial_code|default:'' }} {{ member.cbc_data.work_contact_number|default:'N/A' }}</td>
+                        <td>{{ member.cbc_data.email_address|default:'N/A' }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr class="no-results-row">
+                        <td colspan="10">No members found matching the criteria.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
         </div>
-        
-        <table>
-            <thead>
-                <tr>
-                    <th>Group Code</th>
-                    <th>Marker</th>
-                    <th>Member Group Name</th>
-                    <th>Fund Status</th>
-                    <th class="col-comm">Comm. Name</th>
-                    <th class="col-comm">Comm. Contact</th>
-                    <th class="col-comm">Comm. E-mail</th>
-                    <th class="col-cbc">CBC Name</th>
-                    <th class="col-cbc">CBC Contact</th>
-                    <th class="col-cbc">CBC E-mail</th>
-                </tr>
-            </thead>
-            <tbody id="member-table-body">
-                {% for member in members %}
-                <tr data-member-code="{{ member.member_group_code }}">
-                    <td>{{ member.member_group_code }}</td>
-                    <td>
-                        <span class="marker-badge {% if member.marker == 'Internal' %}marker-internal{% else %}marker-crm{% endif %}">
-                            {{ member.marker|default:'CRM' }}
-                        </span>
-                    </td>
-                    <td>{{ member.member_group_name }}</td>
-                    <td>{{ member.fund_status }}</td>
-                    
-                    {# Communication Details #}
-                    <td>{{ member.comm_full_name|default:'N/A' }}</td>
-                    <td>{{ member.comm_data.work_dial_code|default:'' }} {{ member.comm_data.work_contact_number|default:'N/A' }}</td>
-                    <td>{{ member.comm_data.email_address|default:'N/A' }}</td>
-
-                    {# CBC Details #}
-                    <td>{{ member.cbc_data.first_name|default:'' }} {{ member.cbc_data.surname|default:'N/A' }}</td>
-                    <td>{{ member.cbc_data.work_dial_code|default:'' }} {{ member.cbc_data.work_contact_number|default:'N/A' }}</td>
-                    <td>{{ member.cbc_data.email_address|default:'N/A' }}</td>
-                </tr>
-                {% empty %}
-                <tr class="no-results-row">
-                    <td colspan="10">No members found matching the criteria.</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
     </div>
 
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             const searchInput = document.getElementById('search-input');
             const tableBody = document.getElementById('member-table-body');
-            const rows = tableBody.querySelectorAll('tr[data-member-code]');
-            
+
+            // Pre-cache lowercase row text for instant filtering across 1,300+ rows
+            const rowCache = Array.from(tableBody.querySelectorAll('tr[data-member-code]')).map(row => ({
+                el: row,
+                text: row.textContent.toLowerCase()
+            }));
+
             let noResultsRow = tableBody.querySelector('.no-results-row');
             if (!noResultsRow) {
                 noResultsRow = document.createElement('tr');
@@ -306,23 +355,24 @@
                 tableBody.appendChild(noResultsRow);
             }
 
+            let searchTimer = null;
             function liveSearch() {
                 const query = searchInput.value.toLowerCase().trim();
                 let visibleCount = 0;
-                rows.forEach(row => {
-                    const content = row.textContent.toLowerCase();
-                    if (content.includes(query)) {
-                        row.style.display = "";
-                        visibleCount++;
-                    } else {
-                        row.style.display = "none";
-                    }
-                });
+                for (let i = 0; i < rowCache.length; i++) {
+                    const item = rowCache[i];
+                    const match = !query || item.text.includes(query);
+                    item.el.style.display = match ? "" : "none";
+                    if (match) visibleCount++;
+                }
                 noResultsRow.style.display = (visibleCount === 0 && query !== "") ? "" : "none";
             }
 
             if (searchInput) {
-                searchInput.addEventListener('input', liveSearch);
+                searchInput.addEventListener('input', function() {
+                    clearTimeout(searchTimer);
+                    searchTimer = setTimeout(liveSearch, 100);
+                });
             }
 
             tableBody.addEventListener('click', function(event) {

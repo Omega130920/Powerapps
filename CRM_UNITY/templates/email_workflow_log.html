@@ -11,8 +11,11 @@
             box-sizing: border-box;
         }
         html, body {
+            height: 100%;
             max-width: 100%;
-            overflow-x: hidden;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
         }
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -21,36 +24,42 @@
             flex-direction: column;
             justify-content: flex-start;
             align-items: center;
-            min-height: 100vh;
+            height: 100vh;
             padding: 10px;
-            margin: 0;
         }
         .top-bar {
             width: 100%;
-            margin-top: 6px;
+            margin-top: 2px;
+            margin-bottom: 10px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 12px;
+            flex-shrink: 0;
         }
         .log-container {
             width: 100%;
-            margin: 14px auto;
+            flex: 1;
+            min-height: 0;
             padding: 16px;
             background-color: #ffffff;
             border-radius: 12px;
             box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
         }
         .log-header {
             border-bottom: 2px solid #aed581;
-            padding-bottom: 16px;
-            margin-bottom: 18px;
+            padding-bottom: 14px;
+            margin-bottom: 14px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 12px;
+            flex-shrink: 0;
         }
         .log-header h1 {
             margin: 0;
@@ -88,9 +97,17 @@
             border-color: #43a047;
             box-shadow: 0 0 0 3px rgba(67, 160, 71, 0.12);
         }
+        .table-wrapper {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            border: 1px solid #e8f5e9;
+            border-radius: 6px;
+        }
         .task-table {
             width: 100%;
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 0;
             table-layout: fixed;
         }
         .task-table th, .task-table td {
@@ -112,6 +129,7 @@
             position: sticky;
             top: 0;
             z-index: 5;
+            border-bottom: 2px solid #388e3c;
         }
         .task-table tr:nth-child(even) { background-color: #f9fbe7; }
         .task-table tr.clickable-row:hover {
@@ -206,14 +224,17 @@
             border-color: #43a047;
         }
 
-        /* Pagination */
+        /* Pagination pinned at bottom of card */
         .pagination {
-            margin-top: 24px;
+            margin-top: 14px;
+            padding-top: 10px;
+            border-top: 1px solid #f1f8e9;
             display: flex;
             justify-content: center;
             align-items: center;
             flex-wrap: wrap;
             gap: 8px;
+            flex-shrink: 0;
         }
         .pagination a, .pagination span {
             padding: 7px 14px;
@@ -247,6 +268,19 @@
 
         /* Tablet / Small Screen Responsive Card View (Zero Sideways Scroll) */
         @media (max-width: 900px) {
+            html, body {
+                height: auto;
+                overflow-y: auto;
+                overflow-x: hidden;
+            }
+            .log-container {
+                flex: none;
+                overflow: visible;
+            }
+            .table-wrapper {
+                overflow-y: visible;
+                border: none;
+            }
             .log-controls { width: 100%; }
             .log-controls > * { flex: 1 1 140px; }
             .task-table, .task-table thead, .task-table tbody, .task-table th, .task-table td, .task-table tr {
@@ -326,63 +360,65 @@
         </div>
 
         {% if page_obj %}
-        {% with user_primary_group=request.user.groups.all.0.name %}
-        <table class="task-table" id="main_table">
-            <thead>
-                <tr>
-                    <th style="width: 11%;">Received Date</th>
-                    <th style="width: 17%;">From</th>
-                    <th style="width: 25%;">Subject</th>
-                    <th style="width: 8%;">MG Code</th>
-                    <th style="width: 9%;">Status</th>
-                    <th style="width: 11%;">Delegated To</th>
-                    <th style="width: 19%;">Action Note</th>
-                </tr>
-            </thead>
-            <tbody id="table_body">
-                {% for row in page_obj %}
-                <tr onclick="window.location.href='{% if request.user.is_superuser or user_primary_group == 'Managers' %}{% url 'delegate_email' email_id=row.email_id %}{% elif row.is_delegated %}{% url 'delegate_action' email_id=row.email_id %}{% else %}{% url 'delegate_email' email_id=row.email_id %}{% endif %}';" class="clickable-row">
+        <div class="table-wrapper">
+            {% with user_primary_group=request.user.groups.all.0.name %}
+            <table class="task-table" id="main_table">
+                <thead>
+                    <tr>
+                        <th style="width: 11%;">Received Date</th>
+                        <th style="width: 17%;">From</th>
+                        <th style="width: 25%;">Subject</th>
+                        <th style="width: 8%;">MG Code</th>
+                        <th style="width: 9%;">Status</th>
+                        <th style="width: 11%;">Delegated To</th>
+                        <th style="width: 19%;">Action Note</th>
+                    </tr>
+                </thead>
+                <tbody id="table_body">
+                    {% for row in page_obj %}
+                    <tr onclick="window.location.href='{% if request.user.is_superuser or user_primary_group == 'Managers' %}{% url 'delegate_email' email_id=row.email_id %}{% elif row.is_delegated %}{% url 'delegate_action' email_id=row.email_id %}{% else %}{% url 'delegate_email' email_id=row.email_id %}{% endif %}';" class="clickable-row">
 
-                    <td data-label="Received Date">{{ row.received_timestamp|date:"Y-m-d H:i"|default:"-" }}</td>
+                        <td data-label="Received Date">{{ row.received_timestamp|date:"Y-m-d H:i"|default:"-" }}</td>
 
-                    <td data-label="From" style="color: #555;" title="{{ row.sender }}">{{ row.sender|truncatechars:45 }}</td>
+                        <td data-label="From" style="color: #555;" title="{{ row.sender }}">{{ row.sender|truncatechars:45 }}</td>
 
-                    <td data-label="Subject" title="{{ row.subject }}">
-                        <div>
-                            <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:70 }}</div>
-                            <div class="log-notes"><i class="fas fa-tag"></i> {{ row.category|default:"Unclassified" }}</div>
-                        </div>
-                    </td>
+                        <td data-label="Subject" title="{{ row.subject }}">
+                            <div>
+                                <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:70 }}</div>
+                                <div class="log-notes"><i class="fas fa-tag"></i> {{ row.category|default:"Unclassified" }}</div>
+                            </div>
+                        </td>
 
-                    <td data-label="MG Code" style="font-weight: 600;">{{ row.member_group_code }}</td>
+                        <td data-label="MG Code" style="font-weight: 600;">{{ row.member_group_code }}</td>
 
-                    <td data-label="Status">
-                        <span class="status-badge
-                            {% if row.status == 'New' %}status-new
-                            {% elif row.status == 'Delegated' %}status-delegated
-                            {% elif row.status == 'Completed' %}status-completed
-                            {% elif row.status == 'Recycled' %}status-recycled
-                            {% endif %}">
-                            {{ row.status|upper }}
-                        </span>
-                    </td>
-
-                    <td data-label="Delegated To" style="font-weight: 500;">{{ row.delegated_to|default:"-" }}</td>
-
-                    <td data-label="Action Note" title="{{ row.action_note|default:'' }}">
-                        {% if row.action_note %}
-                            <span style="color: #2e7d32; font-weight: 500;">
-                                <i class="fas fa-sticky-note"></i> {{ row.action_note|truncatechars:60 }}
+                        <td data-label="Status">
+                            <span class="status-badge
+                                {% if row.status == 'New' %}status-new
+                                {% elif row.status == 'Delegated' %}status-delegated
+                                {% elif row.status == 'Completed' %}status-completed
+                                {% elif row.status == 'Recycled' %}status-recycled
+                                {% endif %}">
+                                {{ row.status|upper }}
                             </span>
-                        {% else %}
-                            <span style="color: #bbb; font-style: italic;">No Note</span>
-                        {% endif %}
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        {% endwith %}
+                        </td>
+
+                        <td data-label="Delegated To" style="font-weight: 500;">{{ row.delegated_to|default:"-" }}</td>
+
+                        <td data-label="Action Note" title="{{ row.action_note|default:'' }}">
+                            {% if row.action_note %}
+                                <span style="color: #2e7d32; font-weight: 500;">
+                                    <i class="fas fa-sticky-note"></i> {{ row.action_note|truncatechars:60 }}
+                                </span>
+                            {% else %}
+                                <span style="color: #bbb; font-style: italic;">No Note</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endwith %}
+        </div>
 
         <div class="pagination">
             {% if page_obj.has_previous %}
