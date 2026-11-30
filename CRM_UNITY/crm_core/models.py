@@ -35,7 +35,8 @@ class GlobalFundContact(models.Model):
     business_postal_address_post_code = models.CharField(db_column='Business_Postal_address_post_Code', max_length=255, null=True, blank=True)
     business_physical_address2 = models.CharField(db_column='Business_Physical_Address2', max_length=255, null=True, blank=True)
     business_physical_address_post_code2 = models.CharField(db_column='Business_Physical_address_post_code2', max_length=255, null=True, blank=True)
-
+    crm_agent = models.CharField(db_column='crm_agent', max_length=255, null=True, blank=True)
+    
     class Meta:
         managed = False
         db_table = 'global_fund_contact_list'
@@ -297,6 +298,7 @@ class CrmInbox(models.Model):
     sender = models.CharField(max_length=255, null=True, blank=True)
     sender_name = models.CharField(max_length=255, null=True, blank=True)
     snippet = models.CharField(max_length=512, null=True, blank=True)
+    from_direction = models.CharField(db_column='From_Direction', max_length=100, null=True, blank=True)
 
     # LOCAL RENDERING & RECIPIENT FIELDS
     body_html = models.TextField(null=True, blank=True)
@@ -333,6 +335,7 @@ class CrmDelegateTo(models.Model):
     sender = models.CharField(max_length=255, null=True, blank=True)
     sender_name = models.CharField(max_length=255, null=True, blank=True)
     snippet = models.CharField(max_length=512, null=True, blank=True)
+    from_direction = models.CharField(db_column='From_Direction', max_length=100, null=True, blank=True)
 
     # LOCAL RENDERING & RECIPIENT FIELDS
     body_html = models.TextField(null=True, blank=True)

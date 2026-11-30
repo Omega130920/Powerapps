@@ -188,6 +188,10 @@
         <a href="{% url 'member_information' member_group_code=task.member_group_code %}" class="return-button" style="background-color: #673ab7; border-color: #5e35b1;">
             <i class="fas fa-arrow-left" style="margin-right: 8px;"></i> Back to Member Information
         </a>
+    {% elif task.status == 'Recycled' or source == 'recycle_bin' %}
+        <a href="{% url 'recycle_bin' %}" class="return-button" style="background-color: #e64a19; border-color: #d84315;">
+            <i class="fas fa-arrow-left" style="margin-right: 8px;"></i> Back to Recycle Bin
+        </a>
     {% else %}
         <a href="{% url 'tasks' %}" class="return-button">
             <i class="fas fa-home" style="margin-right: 8px;"></i> Back to My Dashboard
@@ -402,6 +406,18 @@
                             <option value="15.1 Enquiry from Sanlam" data-category="15" class="hidden">15.1 Enquiry from Sanlam</option>
                             <option value="15.2 Feedback from Employer" data-category="15" class="hidden">15.2 Feedback from Employer;</option>
                             <option value="15.3 Feedback from Broker." data-category="15" class="hidden">15.3 Feedback from Broker.</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">From Direction:</label>
+                        <select id="from_direction" name="from_direction" class="form-control">
+                            <option value="">-- Select Direction --</option>
+                            <option value="Employer" {% if task.from_direction == "Employer" %}selected{% endif %}>Employer</option>
+                            <option value="Member" {% if task.from_direction == "Member" %}selected{% endif %}>Member</option>
+                            <option value="Broker" {% if task.from_direction == "Broker" %}selected{% endif %}>Broker</option>
+                            <option value="Futura Recon Team" {% if task.from_direction == "Futura Recon Team" %}selected{% endif %}>Futura Recon Team</option>
+                            <option value="Sanlam" {% if task.from_direction == "Sanlam" %}selected{% endif %}>Sanlam</option>
+                            <option value="Unknown" {% if task.from_direction == "Unknown" %}selected{% endif %}>Unknown</option>
                         </select>
                     </div>
                     <div>

@@ -226,6 +226,19 @@ body { font-family: sans-serif; margin: 0; color: #333; line-height: 1.6; backgr
                         <option value="15" {% if existing_delegation.category == "15" %}selected{% endif %}>15. FICA and DD</option>
                     </select>
                 </div>
+
+                <div class="form-group">
+                    <label for="from_direction">From Direction:</label>
+                    <select id="from_direction" name="from_direction">
+                        <option value="">-- Select Direction --</option>
+                        <option value="Employer" {% if existing_delegation.from_direction == "Employer" %}selected{% endif %}>Employer</option>
+                        <option value="Member" {% if existing_delegation.from_direction == "Member" %}selected{% endif %}>Member</option>
+                        <option value="Broker" {% if existing_delegation.from_direction == "Broker" %}selected{% endif %}>Broker</option>
+                        <option value="Futura Recon Team" {% if existing_delegation.from_direction == "Futura Recon Team" %}selected{% endif %}>Futura Recon Team</option>
+                        <option value="Sanlam" {% if existing_delegation.from_direction == "Sanlam" %}selected{% endif %}>Sanlam</option>
+                        <option value="Unknown" {% if existing_delegation.from_direction == "Unknown" %}selected{% endif %}>Unknown</option>
+                    </select>
+                </div>
             </div>
 
             <div class="form-group">

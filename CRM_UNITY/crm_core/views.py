@@ -752,7 +752,7 @@ def delegate_email_view(request, email_id):
         messages.info(request, f"This item is already assigned to {existing_delegation.delegated_to}.")
         return redirect('tasks')
 
-    available_agents = User.objects.filter(is_active=True)
+    available_agents = User.objects.filter(is_active=True).only('id', 'username')
 
     if request.method == 'POST':
         is_redelegation = existing_delegation is not None
@@ -767,6 +767,7 @@ def delegate_email_view(request, email_id):
             'category': request.POST.get('email_category'),
             'work_related': work_related,
             'type': request.POST.get('email_type'),
+            'from_direction': (request.POST.get('from_direction') or '').strip() or None,
         }
 
         if work_related == 'No':
@@ -1829,6 +1830,7 @@ def delegate_action_view(request, email_id):
                 task.id_passport = request.POST.get('id_passport')
                 task.category = request.POST.get('email_category')
                 task.type = request.POST.get('email_type')
+                task.from_direction = (request.POST.get('from_direction') or '').strip() or None
                 task.method = request.POST.get('email_method') or task.method or 'Email'
                 task.save()
 
@@ -1837,6 +1839,7 @@ def delegate_action_view(request, email_id):
                     inbox_item.id_passport = task.id_passport
                     inbox_item.category = task.category
                     inbox_item.type = task.type
+                    inbox_item.from_direction = task.from_direction
                     inbox_item.save()
 
                 CrmDelegateAction.objects.create(
@@ -2798,18 +2801,67 @@ def final_sla_report_view(request):
 
 def export_sla_excel(delegate_q, notes_q, email_log_q):
     """
-    MASTER SLA EXCEL EXPORT (Filtered by date range)
+    MASTER SLA EXCEL EXPORT (Filtered by date range).
+    Uses lightweight .values() bulk queries so heavy HTML bodies are never loaded into RAM.
     """
     wb = openpyxl.Workbook()
-    
+
     # --- STYLING ---
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="1B5E20", end_color="1B5E20", fill_type="solid")
     headers = [
-        'Status/Type', 'Date Received', 'Date Actioned', 'Delegator', 
-        'Delegated to/Action By', 'Communication Type', 'Enquiry Category (1-14)', 
-        'Action Notes', 'Reference', 'Content Preview', 'Destination'
+        'Status/Type', 'Date Received', 'Date Actioned', 'Delegator',
+        'Delegated to/Action By', 'Communication Type', 'Enquiry Category (1-15)',
+        'From Direction', 'Action Notes', 'Reference', 'Content Preview', 'Destination'
     ]
+
+    # --- PRE-FETCH ALL DATA IN LIGHTWEIGHT BULK QUERIES (ZERO N+1) ---
+    tasks_list = list(
+        CrmDelegateTo.objects.filter(delegate_q).exclude(status='Purged').values(
+            'email_id', 'status', 'received_timestamp', 'delegated_by', 'delegated_to',
+            'category', 'type', 'from_direction', 'member_group_code', 'subject', 'sender'
+        )
+    )
+    task_map = {t['email_id']: t for t in tasks_list if t.get('email_id')}
+    filtered_email_ids = list(task_map.keys())
+
+    inbox_received_map = dict(
+        CrmInbox.objects.filter(email_id__in=filtered_email_ids)
+        .values_list('email_id', 'received_timestamp')
+    ) if filtered_email_ids else {}
+
+    completion_map = {}
+    if filtered_email_ids:
+        for eid, ts in (
+            CrmDelegateAction.objects
+            .filter(task_email_id__in=filtered_email_ids, action_type='complete')
+            .order_by('action_timestamp')
+            .values_list('task_email_id', 'action_timestamp')
+        ):
+            completion_map[eid] = ts
+
+    notes_list = list(
+        ClientNotes.objects.filter(notes_q).values(
+            'date', 'user', 'communication_type', 'action_notes',
+            'related_member_group_code', 'notes'
+        )
+    )
+
+    direct_emails_list = list(
+        DirectEmailLog.objects.filter(email_log_q).values(
+            'sent_at', 'sent_by_user__username', 'action_type',
+            'member_group_code', 'subject', 'recipient_email'
+        )
+    )
+
+    replies_list = list(
+        CrmDelegateAction.objects
+        .filter(action_type='REPLY_SENT', task_email_id__in=filtered_email_ids)
+        .values('task_email_id', 'action_timestamp', 'action_user', 'note_content', 'related_subject')
+    ) if filtered_email_ids else []
+
+    def _naive(dt):
+        return dt.replace(tzinfo=None) if dt else None
 
     # ==========================================================================
     # SHEET 1: MASTER AUDIT TRAIL
@@ -2820,77 +2872,198 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
     for cell in ws1[1]:
         cell.font, cell.fill, cell.alignment = header_font, header_fill, Alignment(horizontal="center")
 
-    # 1. DELEGATED (Respecting delegate_q)
-    for task in CrmDelegateTo.objects.filter(delegate_q):
-        inbox_record = CrmInbox.objects.filter(email_id=task.email_id).first()
-        received_dt = inbox_record.received_timestamp.replace(tzinfo=None) if inbox_record and inbox_record.received_timestamp else task.received_timestamp.replace(tzinfo=None)
-        actioned_dt = None
-        if task.status == 'Completed':
-            comp = CrmDelegateAction.objects.filter(task_email_id=task.email_id, action_type='complete').order_by('-action_timestamp').first()
-            actioned_dt = comp.action_timestamp.replace(tzinfo=None) if comp else task.received_timestamp.replace(tzinfo=None)
-        ws1.append([task.status, received_dt, actioned_dt, task.delegated_by, task.delegated_to, 'Inbox Delegation', CATEGORY_NAMES.get(str(task.category), task.category), task.type, getattr(task, 'member_group_code', '---'), task.subject, getattr(task, 'sender', '---')])
-
-    # 2. DIRECT & DELEGATED NOTES (Respecting notes_q)
-    for note in ClientNotes.objects.filter(notes_q):
-        display_label = "Direct Note"
-        clean_comm_type = note.communication_type or "Note"
-        if note.communication_type and "Delegated:" in note.communication_type:
-            display_label = "Delegated Note"
-            clean_comm_type = note.communication_type.replace("Delegated: ", "")
-        ws1.append([display_label, None, note.date.replace(tzinfo=None), None, note.user, clean_comm_type, None, note.action_notes, note.related_member_group_code, note.notes[:250], None])
-
-    # 3. DIRECT EMAILS (Respecting email_log_q)
-    for email in DirectEmailLog.objects.filter(email_log_q):
-        ws1.append(['Direct Email', None, email.sent_at.replace(tzinfo=None), None, email.sent_by_user.username, 'Direct Email', '', email.action_type, getattr(email, 'member_group_code', '---'), email.subject, email.recipient_email])
-
-    # 4. THREAD REPLIES (Respecting date range of tasks)
-    # We only show replies for tasks that passed the delegate_q filter
-    filtered_email_ids = CrmDelegateTo.objects.filter(delegate_q).values_list('email_id', flat=True)
-    for action in CrmDelegateAction.objects.filter(action_type='REPLY_SENT', task_email_id__in=filtered_email_ids):
-        parent = CrmDelegateTo.objects.filter(email_id=action.task_email_id).first()
+    # 1. DELEGATED
+    for task in tasks_list:
+        eid = task['email_id']
+        received_dt = _naive(inbox_received_map.get(eid) or task['received_timestamp'])
+        actioned_dt = _naive(completion_map.get(eid) or task['received_timestamp']) if task['status'] == 'Completed' else None
         ws1.append([
-            'Reply Sent (Thread)', None, action.action_timestamp.replace(tzinfo=None), None, action.action_user, 
-            'Sent Email (Reply)', None, action.note_content, 
-            getattr(parent, 'member_group_code', '---') if parent else '---', action.related_subject, 
-            getattr(parent, 'sender', '---') if parent else '---'
+            task['status'],
+            received_dt,
+            actioned_dt,
+            task['delegated_by'],
+            task['delegated_to'],
+            'Inbox Delegation',
+            CATEGORY_NAMES.get(str(task['category']), task['category']),
+            task['from_direction'] or '---',
+            task['type'],
+            task['member_group_code'] or '---',
+            task['subject'],
+            task['sender'] or '---',
+        ])
+
+    # 2. DIRECT & DELEGATED NOTES
+    for note in notes_list:
+        comm_type = note['communication_type'] or "Note"
+        display_label = "Direct Note"
+        clean_comm_type = comm_type
+        if "Delegated:" in comm_type:
+            display_label = "Delegated Note"
+            clean_comm_type = comm_type.replace("Delegated: ", "")
+        ws1.append([
+            display_label,
+            None,
+            _naive(note['date']),
+            None,
+            note['user'],
+            clean_comm_type,
+            None,
+            None,
+            note['action_notes'],
+            note['related_member_group_code'],
+            (note['notes'] or '')[:250],
+            None,
+        ])
+
+    # 3. DIRECT EMAILS
+    for email in direct_emails_list:
+        ws1.append([
+            'Direct Email',
+            None,
+            _naive(email['sent_at']),
+            None,
+            email['sent_by_user__username'],
+            'Direct Email',
+            '',
+            None,
+            email['action_type'],
+            email['member_group_code'] or '---',
+            email['subject'],
+            email['recipient_email'],
+        ])
+
+    # 4. THREAD REPLIES
+    for action in replies_list:
+        parent = task_map.get(action['task_email_id'])
+        clean_note = str(action['note_content'] or '').split('|| TO:', 1)[0].strip()
+        ws1.append([
+            'Reply Sent (Thread)',
+            None,
+            _naive(action['action_timestamp']),
+            None,
+            action['action_user'],
+            'Sent Email (Reply)',
+            None,
+            (parent.get('from_direction') or '---') if parent else '---',
+            clean_note,
+            (parent.get('member_group_code') or '---') if parent else '---',
+            action['related_subject'],
+            (parent.get('sender') or '---') if parent else '---',
         ])
 
     # ==========================================================================
-    # SHEET 2: AGENT SUMMARY (Respecting date range for each agent's actions)
+    # SHEET 2: AGENT SUMMARY (Grouped in memory — zero extra SQL queries)
     # ==========================================================================
     ws2 = wb.create_sheet(title="Agent Summary")
     ws2.append(headers)
     for cell in ws2[1]:
         cell.font, cell.fill, cell.alignment = header_font, header_fill, Alignment(horizontal="center")
 
-    # Get unique agents across all filtered query sets
-    agents = set(CrmDelegateTo.objects.filter(delegate_q).values_list('delegated_to', flat=True)) | \
-             set(ClientNotes.objects.filter(notes_q).values_list('user', flat=True)) | \
-             set(DirectEmailLog.objects.filter(email_log_q).values_list('sent_by_user__username', flat=True))
+    tasks_by_agent = {}
+    for t in tasks_list:
+        if t.get('delegated_to'):
+            tasks_by_agent.setdefault(t['delegated_to'], []).append(t)
 
-    for agent in sorted(filter(None, agents)):
-        agent_fill = PatternFill(start_color="D1D5DB", end_color="D1D5DB", fill_type="solid")
+    notes_by_agent = {}
+    for n in notes_list:
+        if n.get('user'):
+            notes_by_agent.setdefault(n['user'], []).append(n)
+
+    emails_by_agent = {}
+    for e in direct_emails_list:
+        if e.get('sent_by_user__username'):
+            emails_by_agent.setdefault(e['sent_by_user__username'], []).append(e)
+
+    replies_by_agent = {}
+    for r in replies_list:
+        if r.get('action_user'):
+            replies_by_agent.setdefault(r['action_user'], []).append(r)
+
+    agents = sorted(
+        set(tasks_by_agent.keys())
+        | set(notes_by_agent.keys())
+        | set(emails_by_agent.keys())
+        | set(replies_by_agent.keys())
+    )
+
+    agent_fill = PatternFill(start_color="D1D5DB", end_color="D1D5DB", fill_type="solid")
+
+    for agent in agents:
         row_num = ws2.max_row + 1
         ws2.append([f"AGENT: {agent.upper()}"])
-        ws2.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=11)
+        ws2.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=12)
         ws2.cell(row=row_num, column=1).font = Font(bold=True)
         ws2.cell(row=row_num, column=1).fill = agent_fill
 
-        # Filtered Agent Data
-        for t in CrmDelegateTo.objects.filter(delegate_q, delegated_to=agent):
-            ws2.append([t.status, None, None, t.delegated_by, t.delegated_to, 'Inbox Delegation', t.category, t.type, t.member_group_code, t.subject, '---'])
-        
-        for n in ClientNotes.objects.filter(notes_q, user=agent):
-            display_label = "Delegated Note" if "Delegated:" in (n.communication_type or "") else "Direct Note"
-            ws2.append([display_label, None, n.date.replace(tzinfo=None), None, n.user, (n.communication_type or "Note"), None, n.action_notes, n.related_member_group_code, n.notes[:100], None])
-        
-        for e in DirectEmailLog.objects.filter(email_log_q, sent_by_user__username=agent):
-            ws2.append(['Direct Email', None, e.sent_at.replace(tzinfo=None), None, agent, 'Direct Email', '', e.action_type, e.member_group_code, e.subject, e.recipient_email])
+        for t in tasks_by_agent.get(agent, []):
+            ws2.append([
+                t['status'],
+                None,
+                None,
+                t['delegated_by'],
+                t['delegated_to'],
+                'Inbox Delegation',
+                CATEGORY_NAMES.get(str(t['category']), t['category']),
+                t['from_direction'] or '---',
+                t['type'],
+                t['member_group_code'] or '---',
+                t['subject'],
+                t['sender'] or '---',
+            ])
 
-        for r in CrmDelegateAction.objects.filter(action_type='REPLY_SENT', action_user=agent, task_email_id__in=filtered_email_ids):
-            ws2.append(['Reply Sent (Thread)', None, r.action_timestamp.replace(tzinfo=None), None, agent, 'Sent Email (Reply)', None, r.note_content, '---', r.related_subject, '---'])
+        for n in notes_by_agent.get(agent, []):
+            comm_type = n['communication_type'] or "Note"
+            display_label = "Delegated Note" if "Delegated:" in comm_type else "Direct Note"
+            ws2.append([
+                display_label,
+                None,
+                _naive(n['date']),
+                None,
+                n['user'],
+                comm_type,
+                None,
+                None,
+                n['action_notes'],
+                n['related_member_group_code'],
+                (n['notes'] or '')[:100],
+                None,
+            ])
 
-        ws2.append([]) 
+        for e in emails_by_agent.get(agent, []):
+            ws2.append([
+                'Direct Email',
+                None,
+                _naive(e['sent_at']),
+                None,
+                agent,
+                'Direct Email',
+                '',
+                None,
+                e['action_type'],
+                e['member_group_code'] or '---',
+                e['subject'],
+                e['recipient_email'],
+            ])
+
+        for r in replies_by_agent.get(agent, []):
+            parent = task_map.get(r['task_email_id'])
+            clean_note = str(r['note_content'] or '').split('|| TO:', 1)[0].strip()
+            ws2.append([
+                'Reply Sent (Thread)',
+                None,
+                _naive(r['action_timestamp']),
+                None,
+                agent,
+                'Sent Email (Reply)',
+                None,
+                (parent.get('from_direction') or '---') if parent else '---',
+                clean_note,
+                (parent.get('member_group_code') or '---') if parent else '---',
+                r['related_subject'],
+                (parent.get('sender') or '---') if parent else '---',
+            ])
+
+        ws2.append([])
 
     for sheet in [ws1, ws2]:
         for col in sheet.columns:
@@ -2988,7 +3161,7 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
             del_qs.values(
                 'email_id', 'subject', 'sender', 'status', 'delegated_to',
                 'member_group_code', 'membership_number', 'id_passport',
-                'category', 'type', 'received_timestamp'
+                'category', 'type', 'from_direction', 'received_timestamp'
             ).order_by('-received_timestamp')
         )
 
@@ -3018,6 +3191,7 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
                 'id_passport': r.get('id_passport') or 'N/A',
                 'category': cat_dict.get(str(raw_cat or ''), raw_cat or 'Unclassified'),
                 'type': r.get('type') or 'None',
+                'from_direction': r.get('from_direction') or 'N/A',
                 'received_timestamp': received_time,
                 'delegated_timestamp': delegated_time,
                 'last_replied_timestamp': None,
@@ -3047,7 +3221,7 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
         new_rows = list(
             new_qs.values(
                 'email_id', 'subject', 'sender', 'member_group_code',
-                'id_passport', 'category', 'type', 'received_timestamp'
+                'id_passport', 'category', 'type', 'from_direction', 'received_timestamp'
             ).order_by('-received_timestamp')
         )
 
@@ -3064,6 +3238,7 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
                 'id_passport': r.get('id_passport') or 'N/A',
                 'category': r.get('category') or 'Unclassified',
                 'type': r.get('type') or 'Incoming Email',
+                'from_direction': r.get('from_direction') or 'N/A',
                 'received_timestamp': r.get('received_timestamp'),
                 'delegated_timestamp': None,
                 'last_replied_timestamp': None,
@@ -3204,6 +3379,7 @@ def export_email_workflow_csv(request):
         'ID/Passport Number',
         'Category',
         'Enquiry Selection',
+        'From Direction',
         'Date Replied',
         'Notes'
     ])
@@ -3230,6 +3406,7 @@ def export_email_workflow_csv(request):
             row.get('id_passport', 'N/A'),
             row.get('category', 'Unclassified'),
             row.get('type', 'None'),
+            row.get('from_direction', 'N/A'),
             reply_dt,
             row.get('action_note', '')
         ])
@@ -3514,3 +3691,260 @@ def view_email_thread(request, email_id):
         'bcc_recipients': bcc_recipients,
     }
     return render(request, 'email_thread.html', context)
+
+@login_required
+def mg_maintenance_view(request):
+    """
+    MG Maintenance screen:
+    - Lists Group Code, Member Group Name, CRM Agent (global_fund_contact_list.crm_agent),
+      and Internal Agent (crm_unity.internal_mg_list.C_Agent).
+    - Supports single-row AJAX edits (dropdowns from auth_user) and bulk file imports
+      (.xlsx / .csv) for CRM Agent and Internal Agent.
+    """
+    import csv
+    import io
+    import openpyxl
+    from django.db import connection, transaction
+    from django.http import JsonResponse
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+
+    def _clean_group_code(val):
+        if val is None:
+            return ''
+        if isinstance(val, float) and val.is_integer():
+            return str(int(val))
+        return str(val).strip()
+
+    def _parse_import_file(uploaded_file):
+        """
+        Reads .xlsx or .csv/.txt with layout:
+        Row 1: Header (ignored)
+        Col 1: Group Code
+        Col 2: Agent
+        Returns dict of {UPPER_CODE: (clean_code, clean_agent)}.
+        """
+        filename = (uploaded_file.name or '').lower()
+        parsed = {}
+
+        if filename.endswith(('.xlsx', '.xlsm')):
+            wb = openpyxl.load_workbook(uploaded_file, read_only=True, data_only=True)
+            try:
+                ws = wb.active
+                for row in ws.iter_rows(min_row=2, values_only=True):
+                    if not row or len(row) < 1:
+                        continue
+                    code = _clean_group_code(row[0])
+                    if not code:
+                        continue
+                    agent = str(row[1]).strip() if len(row) > 1 and row[1] is not None else ''
+                    parsed[code.upper()] = (code, agent)
+            finally:
+                wb.close()
+        elif filename.endswith(('.csv', '.txt')):
+            raw_bytes = uploaded_file.read()
+            try:
+                text = raw_bytes.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                text = raw_bytes.decode('latin-1')
+
+            sample = text[:2048]
+            delimiter = ','
+            if '\t' in sample and sample.count('\t') >= sample.count(','):
+                delimiter = '\t'
+            elif ';' in sample and sample.count(';') > sample.count(','):
+                delimiter = ';'
+
+            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+            next(reader, None)  # Ignore header row
+            for row in reader:
+                if not row or len(row) < 1:
+                    continue
+                code = _clean_group_code(row[0])
+                if not code:
+                    continue
+                agent = row[1].strip() if len(row) > 1 and row[1] is not None else ''
+                parsed[code.upper()] = (code, agent)
+        else:
+            raise ValueError("Unsupported file type. Please upload an .xlsx or .csv file.")
+
+        return parsed
+
+    # --- HANDLE POST REQUESTS (BULK IMPORT OR SINGLE ROW EDIT) ---
+    if request.method == 'POST':
+        action = (request.POST.get('action') or 'update_row').strip()
+
+        # A. BULK IMPORT: CRM AGENT OR INTERNAL AGENT
+        if action in ('import_crm', 'import_internal'):
+            uploaded_file = request.FILES.get('import_file')
+            if not uploaded_file:
+                return JsonResponse({'success': False, 'error': 'Please select a file to import.'}, status=400)
+
+            try:
+                parsed_rows = _parse_import_file(uploaded_file)
+                if not parsed_rows:
+                    return JsonResponse({'success': False, 'error': 'No valid rows found after the header.'}, status=400)
+
+                if action == 'import_crm':
+                    existing_mg_map = {
+                        (code or '').strip().upper(): code
+                        for code in GlobalFundContact.objects.values_list('member_group_code', flat=True)
+                        if code
+                    }
+                    to_update = []
+                    for code_upper, (_, agent_val) in parsed_rows.items():
+                        actual_code = existing_mg_map.get(code_upper)
+                        if actual_code:
+                            to_update.append((agent_val or None, actual_code))
+
+                    if to_update:
+                        with transaction.atomic():
+                            with connection.cursor() as cursor:
+                                cursor.executemany(
+                                    "UPDATE crm_unity.global_fund_contact_list "
+                                    "SET crm_agent = %s "
+                                    "WHERE Member_Group_Code = %s",
+                                    to_update
+                                )
+
+                    return JsonResponse({
+                        'success': True,
+                        'message': f"Done! Updated CRM Agent for {len(to_update)} group code(s)."
+                    })
+
+                else:  # import_internal
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            "SELECT TRIM(UPPER(A_Company_Code)), A_Company_Code "
+                            "FROM crm_unity.internal_mg_list "
+                            "WHERE A_Company_Code IS NOT NULL AND A_Company_Code != ''"
+                        )
+                        existing_internal_map = {row[0]: row[1] for row in cursor.fetchall() if row[0]}
+
+                    to_update = []
+                    to_insert = []
+                    for code_upper, (raw_code, agent_val) in parsed_rows.items():
+                        if code_upper in existing_internal_map:
+                            to_update.append((agent_val or None, code_upper))
+                        elif agent_val:
+                            to_insert.append((raw_code, agent_val))
+
+                    with transaction.atomic():
+                        with connection.cursor() as cursor:
+                            if to_update:
+                                cursor.executemany(
+                                    "UPDATE crm_unity.internal_mg_list "
+                                    "SET C_Agent = %s "
+                                    "WHERE TRIM(UPPER(A_Company_Code)) = %s",
+                                    to_update
+                                )
+                            if to_insert:
+                                cursor.executemany(
+                                    "INSERT INTO crm_unity.internal_mg_list (A_Company_Code, C_Agent) "
+                                    "VALUES (%s, %s)",
+                                    to_insert
+                                )
+
+                    total_changed = len(to_update) + len(to_insert)
+                    return JsonResponse({
+                        'success': True,
+                        'message': f"Done! Updated Internal Agent for {total_changed} group code(s)."
+                    })
+
+            except Exception as e:
+                logger.error(f"MG Maintenance bulk import ({action}) failed: {e}", exc_info=True)
+                return JsonResponse({'success': False, 'error': str(e)}, status=400)
+
+        # B. SINGLE ROW INLINE EDIT
+        group_code = (request.POST.get('group_code') or '').strip()
+        crm_agent = (request.POST.get('crm_agent') or '').strip()
+        internal_agent = (request.POST.get('internal_agent') or '').strip()
+
+        if not group_code:
+            return JsonResponse({'success': False, 'error': 'Missing Group Code.'}, status=400)
+
+        try:
+            # 1. Update CRM Agent on global_fund_contact_list
+            GlobalFundContact.objects.filter(member_group_code=group_code).update(
+                crm_agent=crm_agent or None
+            )
+
+            # 2. Update (or insert if newly assigned) Internal Agent on crm_unity.internal_mg_list
+            code_upper = group_code.upper()
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT 1 FROM crm_unity.internal_mg_list "
+                    "WHERE TRIM(UPPER(A_Company_Code)) = %s LIMIT 1",
+                    [code_upper]
+                )
+                exists_in_internal = cursor.fetchone() is not None
+
+                if exists_in_internal:
+                    cursor.execute(
+                        "UPDATE crm_unity.internal_mg_list "
+                        "SET C_Agent = %s "
+                        "WHERE TRIM(UPPER(A_Company_Code)) = %s",
+                        [internal_agent or None, code_upper]
+                    )
+                elif internal_agent:
+                    cursor.execute(
+                        "INSERT INTO crm_unity.internal_mg_list (A_Company_Code, C_Agent) "
+                        "VALUES (%s, %s)",
+                        [group_code, internal_agent]
+                    )
+
+            return JsonResponse({
+                'success': True,
+                'group_code': group_code,
+                'crm_agent': crm_agent,
+                'internal_agent': internal_agent,
+            })
+        except Exception as e:
+            logger.error(f"MG Maintenance update failed for {group_code}: {e}", exc_info=True)
+            return JsonResponse({'success': False, 'error': str(e)}, status=500)
+
+    # --- GET: LOAD TABLE DATA (3 lightweight queries total) ---
+    user_rows = (
+        User.objects
+        .filter(is_active=True)
+        .values_list('first_name', 'last_name', 'username')
+    )
+    agent_set = set()
+    for fn, ln, uname in user_rows:
+        full_name = f"{(fn or '').strip()} {(ln or '').strip()}".strip()
+        agent_set.add(full_name if full_name else (uname or '').strip())
+    agent_options = sorted(a for a in agent_set if a)
+
+    internal_agent_map = {}
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT TRIM(UPPER(A_Company_Code)), C_Agent "
+            "FROM crm_unity.internal_mg_list "
+            "WHERE A_Company_Code IS NOT NULL AND A_Company_Code != ''"
+        )
+        for code_key, c_agent in cursor.fetchall():
+            if code_key:
+                internal_agent_map[code_key] = (c_agent or '').strip()
+
+    members_qs = (
+        GlobalFundContact.objects
+        .only('member_group_code', 'member_group_name', 'crm_agent')
+        .order_by('member_group_code')
+    )
+
+    mg_rows = []
+    for m in members_qs:
+        code = m.member_group_code or ''
+        code_key = code.strip().upper()
+        mg_rows.append({
+            'group_code': code,
+            'member_group_name': m.member_group_name or '',
+            'crm_agent': (m.crm_agent or '').strip(),
+            'internal_agent': internal_agent_map.get(code_key, ''),
+        })
+
+    return render(request, 'mg_maintenance.html', {
+        'mg_rows': mg_rows,
+        'agent_options': agent_options,
+    })

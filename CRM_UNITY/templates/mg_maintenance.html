@@ -1,0 +1,699 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MG Maintenance</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+        body {
+            font-family: sans-serif;
+            background: linear-gradient(to bottom, #d1e2c4, rgb(143, 207, 127));
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 16px;
+            box-sizing: border-box;
+        }
+        .top-bar {
+            width: 100%;
+            max-width: 1400px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 12px;
+            flex-shrink: 0;
+        }
+        .top-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .return-button {
+            padding: 9px 16px;
+            background-color: #1b5e20;
+            color: white;
+            border-radius: 5px;
+            text-decoration: none;
+            font-weight: bold;
+            font-size: 13.5px;
+            transition: background-color 0.2s;
+        }
+        .return-button:hover { background-color: #124116; }
+
+        .import-btn {
+            padding: 9px 15px;
+            border: none;
+            border-radius: 5px;
+            color: white;
+            font-weight: bold;
+            font-size: 13px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            transition: background-color 0.2s;
+        }
+        .import-crm-btn { background-color: #2e7d32; }
+        .import-crm-btn:hover { background-color: #1b5e20; }
+        .import-internal-btn { background-color: #1565c0; }
+        .import-internal-btn:hover { background-color: #0d47a1; }
+
+        .container {
+            width: 100%;
+            max-width: 1400px;
+            flex: 1;
+            min-height: 0;
+            background: #ffffff;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            padding: 18px 20px;
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+        }
+        .header-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            border-bottom: 2px solid #aed581;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+            flex-shrink: 0;
+        }
+        .header-row h1 {
+            margin: 0;
+            color: #1b5e20;
+            font-size: 24px;
+        }
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .filter-select {
+            padding: 8px 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 13.5px;
+            background-color: #fff;
+            cursor: pointer;
+            max-width: 210px;
+            outline: none;
+        }
+        .filter-select:focus {
+            border-color: #43a047;
+            box-shadow: 0 0 0 2px rgba(67, 160, 71, 0.15);
+        }
+        #search_input {
+            padding: 8px 12px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            width: 260px;
+            font-size: 13.5px;
+            outline: none;
+        }
+        #search_input:focus {
+            border-color: #43a047;
+            box-shadow: 0 0 0 2px rgba(67, 160, 71, 0.15);
+        }
+        .count-label {
+            font-size: 14px;
+            color: #555;
+            margin: 0;
+            white-space: nowrap;
+        }
+        .status-toast {
+            display: none;
+            padding: 8px 14px;
+            border-radius: 5px;
+            font-size: 13px;
+            font-weight: 600;
+            margin-bottom: 10px;
+            flex-shrink: 0;
+        }
+        .status-toast.success {
+            background: #e8f5e9;
+            color: #2e7d32;
+            border: 1px solid #a5d6a7;
+        }
+        .status-toast.error {
+            background: #ffebee;
+            color: #c62828;
+            border: 1px solid #ef9a9a;
+        }
+
+        .table-wrapper {
+            flex: 1;
+            overflow-y: auto;
+            border: 1px solid #e0e0e0;
+            border-radius: 4px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+        thead th {
+            background-color: #43a047;
+            color: white;
+            padding: 11px 12px;
+            text-align: left;
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: uppercase;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        tbody td {
+            padding: 9px 12px;
+            border-bottom: 1px solid #eee;
+            font-size: 13.5px;
+            vertical-align: middle;
+            overflow-wrap: anywhere;
+        }
+        tbody tr:nth-child(even) { background-color: #f9fbe7; }
+        tbody tr:hover { background-color: #e8f5e9; }
+        tbody tr.editing-row { background-color: #fffde7 !important; }
+
+        .agent-select {
+            width: 100%;
+            padding: 6px 8px;
+            border: 1px solid #43a047;
+            border-radius: 4px;
+            font-size: 13px;
+            background: #fff;
+        }
+        .empty-val {
+            color: #999;
+            font-style: italic;
+        }
+        .btn {
+            padding: 6px 12px;
+            border: none;
+            border-radius: 4px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            color: white;
+        }
+        .btn-edit { background-color: #1e88e5; }
+        .btn-edit:hover { background-color: #1565c0; }
+        .btn-save { background-color: #2e7d32; margin-right: 4px; }
+        .btn-save:hover { background-color: #1b5e20; }
+        .btn-cancel { background-color: #757575; }
+        .btn-cancel:hover { background-color: #555; }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+        /* --- IMPORT MODAL POPUP --- */
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.48);
+            z-index: 2000;
+            justify-content: center;
+            align-items: center;
+            padding: 16px;
+        }
+        .modal-overlay.open { display: flex; }
+        .modal-box {
+            background: #ffffff;
+            border-radius: 8px;
+            width: 100%;
+            max-width: 460px;
+            padding: 22px 24px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+            box-sizing: border-box;
+        }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px solid #aed581;
+            padding-bottom: 10px;
+            margin-bottom: 14px;
+        }
+        .modal-header h2 {
+            margin: 0;
+            font-size: 18px;
+            color: #1b5e20;
+        }
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 22px;
+            color: #666;
+            cursor: pointer;
+            line-height: 1;
+        }
+        .modal-close:hover { color: #000; }
+        .template-hint {
+            background: #f1f8e9;
+            border: 1px solid #c5e1a5;
+            border-radius: 5px;
+            padding: 10px 12px;
+            font-size: 12.5px;
+            color: #33691e;
+            margin-bottom: 14px;
+            line-height: 1.5;
+        }
+        .file-input-wrap {
+            margin-bottom: 16px;
+        }
+        .file-input-wrap input[type="file"] {
+            width: 100%;
+            padding: 8px;
+            border: 1px dashed #43a047;
+            border-radius: 5px;
+            background: #fafafa;
+            box-sizing: border-box;
+            font-size: 13px;
+        }
+        .modal-error {
+            display: none;
+            background: #ffebee;
+            color: #c62828;
+            border: 1px solid #ef9a9a;
+            padding: 8px 10px;
+            border-radius: 4px;
+            font-size: 12.5px;
+            margin-bottom: 12px;
+        }
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <a href="{% url 'dashboard' %}" class="return-button">← Back to Home Screen</a>
+        <div class="top-actions">
+            <button type="button" class="import-btn import-crm-btn" onclick="openImportModal('import_crm')">
+                <i class="fas fa-file-upload"></i> Import CRM Agent
+            </button>
+            <button type="button" class="import-btn import-internal-btn" onclick="openImportModal('import_internal')">
+                <i class="fas fa-file-upload"></i> Import Internal Agent
+            </button>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="header-row">
+            <h1><i class="fas fa-tools"></i> MG Maintenance</h1>
+            <div class="controls">
+                <select id="crm_agent_filter" class="filter-select" title="Filter by CRM Agent">
+                    <option value="">All CRM Agents</option>
+                    <option value="__UNASSIGNED__">Unassigned</option>
+                </select>
+
+                <select id="internal_agent_filter" class="filter-select" title="Filter by Internal Agent">
+                    <option value="">All Internal Agents</option>
+                    <option value="__UNASSIGNED__">Unassigned</option>
+                </select>
+
+                <input type="text" id="search_input" placeholder="🔍 Search Group Code or Name..." autofocus>
+                <p class="count-label">Showing: <strong id="row_count">{{ mg_rows|length }}</strong></p>
+            </div>
+        </div>
+
+        <div id="status_toast" class="status-toast"></div>
+
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 13%;">Group Code</th>
+                        <th style="width: 31%;">Member Group Name</th>
+                        <th style="width: 21%;">CRM Agent</th>
+                        <th style="width: 21%;">Internal Agent</th>
+                        <th style="width: 14%;">Action</th>
+                    </tr>
+                </thead>
+                <tbody id="mg_table_body">
+                    {% for row in mg_rows %}
+                    <tr data-code="{{ row.group_code }}"
+                        data-name="{{ row.member_group_name }}"
+                        data-crm="{{ row.crm_agent }}"
+                        data-internal="{{ row.internal_agent }}">
+                        <td><strong>{{ row.group_code }}</strong></td>
+                        <td>{{ row.member_group_name }}</td>
+                        <td class="cell-crm">
+                            {% if row.crm_agent %}{{ row.crm_agent }}{% else %}<span class="empty-val">Unassigned</span>{% endif %}
+                        </td>
+                        <td class="cell-internal">
+                            {% if row.internal_agent %}{{ row.internal_agent }}{% else %}<span class="empty-val">Unassigned</span>{% endif %}
+                        </td>
+                        <td class="cell-actions">
+                            <button type="button" class="btn btn-edit" onclick="enterEditMode(this)">
+                                <i class="fas fa-edit"></i> Edit
+                            </button>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr>
+                        <td colspan="5" style="text-align: center; padding: 30px; color: #777;">No member groups found.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- IMPORT POPUP MODAL -->
+    <div id="import_modal" class="modal-overlay">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2 id="import_modal_title">Import Agents</h2>
+                <button type="button" class="modal-close" onclick="closeImportModal()">&times;</button>
+            </div>
+            <div class="template-hint">
+                <strong>Expected File Format (.xlsx or .csv):</strong><br>
+                Row 1: Header (automatically ignored)<br>
+                Column 1: <strong>Group Code</strong> &nbsp;|&nbsp; Column 2: <strong>Agent</strong>
+            </div>
+            <div id="import_modal_error" class="modal-error"></div>
+            <form id="import_form" onsubmit="submitImport(event)">
+                <input type="hidden" id="import_action_input" name="action" value="">
+                <div class="file-input-wrap">
+                    <input type="file" id="import_file_input" name="import_file" accept=".xlsx,.xlsm,.csv,.txt" required>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-cancel" onclick="closeImportModal()">Cancel</button>
+                    <button type="submit" id="import_submit_btn" class="btn btn-save">Upload &amp; Import</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Safe JSON list of auth_user full names -->
+    {{ agent_options|json_script:"agent-options-data" }}
+
+    <script>
+        const AGENT_OPTIONS = JSON.parse(document.getElementById('agent-options-data').textContent || '[]');
+        const CSRF_TOKEN = '{{ csrf_token }}';
+        const SAVE_URL = "{% url 'mg_maintenance' %}";
+
+        const tableBody = document.getElementById('mg_table_body');
+        const searchInput = document.getElementById('search_input');
+        const crmFilter = document.getElementById('crm_agent_filter');
+        const internalFilter = document.getElementById('internal_agent_filter');
+        const rowCountEl = document.getElementById('row_count');
+        const statusToast = document.getElementById('status_toast');
+
+        let toastTimer = null;
+
+        function showToast(message, isError = false) {
+            statusToast.textContent = message;
+            statusToast.className = 'status-toast ' + (isError ? 'error' : 'success');
+            statusToast.style.display = 'block';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { statusToast.style.display = 'none'; }, 3500);
+        }
+
+        // Pre-cache row fields once for instant filtering across 1,300+ rows
+        const rowCache = Array.from(tableBody.querySelectorAll('tr[data-code]')).map(row => ({
+            el: row,
+            searchKey: ((row.dataset.code || '') + ' ' + (row.dataset.name || '')).toLowerCase(),
+            crm: (row.dataset.crm || '').trim().toLowerCase(),
+            internal: (row.dataset.internal || '').trim().toLowerCase()
+        }));
+
+        // Populate CRM Agent & Internal Agent filter dropdowns from existing row data + auth_user list
+        function populateFilterDropdown(selectEl, fieldName) {
+            const nameMap = new Map();
+            AGENT_OPTIONS.forEach(name => {
+                if (name) nameMap.set(name.toLowerCase(), name);
+            });
+            rowCache.forEach(item => {
+                const raw = (item.el.dataset[fieldName] || '').trim();
+                if (raw && !nameMap.has(raw.toLowerCase())) {
+                    nameMap.set(raw.toLowerCase(), raw);
+                }
+            });
+
+            const sorted = Array.from(nameMap.entries()).sort((a, b) =>
+                a[1].localeCompare(b[1], undefined, { sensitivity: 'base' })
+            );
+            const frag = document.createDocumentFragment();
+            for (let i = 0; i < sorted.length; i++) {
+                const opt = document.createElement('option');
+                opt.value = sorted[i][0];
+                opt.textContent = sorted[i][1];
+                frag.appendChild(opt);
+            }
+            selectEl.appendChild(frag);
+        }
+
+        populateFilterDropdown(crmFilter, 'crm');
+        populateFilterDropdown(internalFilter, 'internal');
+
+        function applyAllFilters() {
+            const q = searchInput ? searchInput.value.trim().toLowerCase() : '';
+            const crmVal = crmFilter ? crmFilter.value : '';
+            const intVal = internalFilter ? internalFilter.value : '';
+            let visible = 0;
+
+            for (let i = 0; i < rowCache.length; i++) {
+                const item = rowCache[i];
+                const matchSearch = !q || item.searchKey.includes(q);
+                const matchCrm = !crmVal || (crmVal === '__UNASSIGNED__' ? !item.crm : item.crm === crmVal);
+                const matchInt = !intVal || (intVal === '__UNASSIGNED__' ? !item.internal : item.internal === intVal);
+
+                const match = matchSearch && matchCrm && matchInt;
+                item.el.style.display = match ? '' : 'none';
+                if (match) visible++;
+            }
+            if (rowCountEl) rowCountEl.textContent = visible;
+        }
+
+        let searchTimer = null;
+        if (searchInput) {
+            searchInput.addEventListener('input', function() {
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(applyAllFilters, 100);
+            });
+        }
+        if (crmFilter) crmFilter.addEventListener('change', applyAllFilters);
+        if (internalFilter) internalFilter.addEventListener('change', applyAllFilters);
+
+        // --- INLINE ROW EDITING ---
+        function buildAgentSelect(currentVal, className) {
+            const select = document.createElement('select');
+            select.className = 'agent-select ' + className;
+
+            const blankOpt = document.createElement('option');
+            blankOpt.value = '';
+            blankOpt.textContent = '-- Unassigned --';
+            select.appendChild(blankOpt);
+
+            let foundCurrent = !currentVal;
+            for (let i = 0; i < AGENT_OPTIONS.length; i++) {
+                const name = AGENT_OPTIONS[i];
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = name;
+                if (name.toLowerCase() === (currentVal || '').toLowerCase()) {
+                    opt.selected = true;
+                    foundCurrent = true;
+                }
+                select.appendChild(opt);
+            }
+
+            if (!foundCurrent && currentVal) {
+                const legacyOpt = document.createElement('option');
+                legacyOpt.value = currentVal;
+                legacyOpt.textContent = currentVal + ' (Current)';
+                legacyOpt.selected = true;
+                select.appendChild(legacyOpt);
+            }
+
+            return select;
+        }
+
+        function renderReadOnlyCell(cell, value) {
+            cell.innerHTML = '';
+            if (value) {
+                cell.textContent = value;
+            } else {
+                const span = document.createElement('span');
+                span.className = 'empty-val';
+                span.textContent = 'Unassigned';
+                cell.appendChild(span);
+            }
+        }
+
+        function enterEditMode(btn) {
+            const row = btn.closest('tr');
+            if (!row || row.classList.contains('editing-row')) return;
+
+            row.classList.add('editing-row');
+            const crmCell = row.querySelector('.cell-crm');
+            const internalCell = row.querySelector('.cell-internal');
+            const actionsCell = row.querySelector('.cell-actions');
+
+            crmCell.innerHTML = '';
+            crmCell.appendChild(buildAgentSelect(row.dataset.crm || '', 'select-crm'));
+
+            internalCell.innerHTML = '';
+            internalCell.appendChild(buildAgentSelect(row.dataset.internal || '', 'select-internal'));
+
+            actionsCell.innerHTML = `
+                <button type="button" class="btn btn-save" onclick="saveRow(this)">Save</button>
+                <button type="button" class="btn btn-cancel" onclick="cancelEdit(this)">Cancel</button>
+            `;
+        }
+
+        function cancelEdit(btn) {
+            const row = btn.closest('tr');
+            if (!row) return;
+
+            row.classList.remove('editing-row');
+            renderReadOnlyCell(row.querySelector('.cell-crm'), row.dataset.crm || '');
+            renderReadOnlyCell(row.querySelector('.cell-internal'), row.dataset.internal || '');
+            row.querySelector('.cell-actions').innerHTML = `
+                <button type="button" class="btn btn-edit" onclick="enterEditMode(this)">
+                    <i class="fas fa-edit"></i> Edit
+                </button>
+            `;
+        }
+
+        async function saveRow(btn) {
+            const row = btn.closest('tr');
+            if (!row) return;
+
+            const groupCode = row.dataset.code;
+            const crmVal = row.querySelector('.select-crm').value;
+            const internalVal = row.querySelector('.select-internal').value;
+
+            const buttons = row.querySelectorAll('button');
+            buttons.forEach(b => b.disabled = true);
+            btn.textContent = 'Saving...';
+
+            const formData = new FormData();
+            formData.append('action', 'update_row');
+            formData.append('group_code', groupCode);
+            formData.append('crm_agent', crmVal);
+            formData.append('internal_agent', internalVal);
+
+            try {
+                const resp = await fetch(SAVE_URL, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN },
+                    body: formData
+                });
+                const data = await resp.json();
+
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || 'Failed to save changes.');
+                }
+
+                row.dataset.crm = data.crm_agent || '';
+                row.dataset.internal = data.internal_agent || '';
+                row.classList.remove('editing-row');
+
+                // Keep cached filter values in sync
+                const cached = rowCache.find(item => item.el === row);
+                if (cached) {
+                    cached.crm = (row.dataset.crm || '').trim().toLowerCase();
+                    cached.internal = (row.dataset.internal || '').trim().toLowerCase();
+                }
+
+                renderReadOnlyCell(row.querySelector('.cell-crm'), row.dataset.crm);
+                renderReadOnlyCell(row.querySelector('.cell-internal'), row.dataset.internal);
+                row.querySelector('.cell-actions').innerHTML = `
+                    <button type="button" class="btn btn-edit" onclick="enterEditMode(this)">
+                        <i class="fas fa-edit"></i> Edit
+                    </button>
+                `;
+
+                applyAllFilters();
+                showToast(`Updated ${groupCode} successfully.`);
+            } catch (err) {
+                showToast(`Error updating ${groupCode}: ${err.message}`, true);
+                buttons.forEach(b => b.disabled = false);
+                btn.textContent = 'Save';
+            }
+        }
+
+        // --- IMPORT MODAL LOGIC ---
+        const importModal = document.getElementById('import_modal');
+        const importModalTitle = document.getElementById('import_modal_title');
+        const importActionInput = document.getElementById('import_action_input');
+        const importFileInput = document.getElementById('import_file_input');
+        const importModalError = document.getElementById('import_modal_error');
+        const importSubmitBtn = document.getElementById('import_submit_btn');
+
+        function openImportModal(actionType) {
+            importActionInput.value = actionType;
+            importModalTitle.textContent = actionType === 'import_crm'
+                ? 'Import CRM Agent'
+                : 'Import Internal Agent';
+            importFileInput.value = '';
+            importModalError.style.display = 'none';
+            importModalError.textContent = '';
+            importSubmitBtn.disabled = false;
+            importSubmitBtn.textContent = 'Upload & Import';
+            importModal.classList.add('open');
+        }
+
+        function closeImportModal() {
+            importModal.classList.remove('open');
+        }
+
+        importModal.addEventListener('click', function(e) {
+            if (e.target === importModal) closeImportModal();
+        });
+
+        async function submitImport(event) {
+            event.preventDefault();
+            if (!importFileInput.files || !importFileInput.files.length) return;
+
+            importModalError.style.display = 'none';
+            importSubmitBtn.disabled = true;
+            importSubmitBtn.textContent = 'Importing...';
+
+            const formData = new FormData();
+            formData.append('action', importActionInput.value);
+            formData.append('import_file', importFileInput.files[0]);
+
+            try {
+                const resp = await fetch(SAVE_URL, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN },
+                    body: formData
+                });
+                const data = await resp.json();
+
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || 'Import failed.');
+                }
+
+                closeImportModal();
+                alert(data.message || 'Done!');
+                window.location.reload();
+            } catch (err) {
+                importModalError.textContent = err.message;
+                importModalError.style.display = 'block';
+                importSubmitBtn.disabled = false;
+                importSubmitBtn.textContent = 'Upload & Import';
+            }
+        }
+    </script>
+</body>
+</html>

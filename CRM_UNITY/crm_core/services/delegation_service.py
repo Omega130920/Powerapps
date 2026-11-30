@@ -25,6 +25,7 @@ def delegate_email_task(email_id, agent_name, delegator_user, form_data, is_recy
         work_related = form_data.get('work_related', 'No' if is_recycle else 'Yes')
         category = form_data.get('category')
         enquiry_type = form_data.get('type')
+        from_direction = form_data.get('from_direction')
         method = form_data.get('method', 'Email')
 
         # 1. Update master status & classification in CrmInbox
@@ -36,11 +37,17 @@ def delegate_email_task(email_id, agent_name, delegator_user, form_data, is_recy
         inbox_item.member_group_code = group_code
         inbox_item.category = category
         inbox_item.type = enquiry_type
+        inbox_item.from_direction = from_direction
         inbox_item.method = method
         inbox_item.save()
 
         # Check if task already exists in CrmDelegateTo so we don't wipe existing notes on re-delegation
-        existing_task = CrmDelegateTo.objects.filter(email_id=email_id).first()
+        existing_task = (
+            CrmDelegateTo.objects
+            .filter(email_id=email_id)
+            .only('internal_notes', 'received_timestamp')
+            .first()
+        )
         preserved_notes = (
             existing_task.internal_notes
             if (existing_task and existing_task.internal_notes)
@@ -70,6 +77,7 @@ def delegate_email_task(email_id, agent_name, delegator_user, form_data, is_recy
                 'membership_number': membership_num,
                 'category': category,
                 'type': enquiry_type,
+                'from_direction': from_direction,
                 'method': method,
                 'internal_notes': preserved_notes,
             }
@@ -103,7 +111,7 @@ def delegate_email_task(email_id, agent_name, delegator_user, form_data, is_recy
 def add_action_note(email_id, user, content):
     """Logs a note in both the Task JSON and the Action Audit table."""
     try:
-        task = CrmDelegateTo.objects.get(email_id=email_id)
+        task = CrmDelegateTo.objects.only('id', 'internal_notes').get(email_id=email_id)
 
         notes = json.loads(task.internal_notes or '[]')
         notes.append({
@@ -112,7 +120,7 @@ def add_action_note(email_id, user, content):
             'content': content
         })
         task.internal_notes = json.dumps(notes)
-        task.save()
+        task.save(update_fields=['internal_notes'])
 
         CrmDelegateAction.objects.create(
             task_email_id=email_id,

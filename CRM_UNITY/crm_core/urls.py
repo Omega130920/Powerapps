@@ -9,6 +9,7 @@ urlpatterns = [
     path('dashboard/', views.dashboard, name='dashboard'),
     path('logout/', views.logout_view, name='logout'),
     path('', views.login_view, name='root'),
+    path('mg-maintenance/', views.mg_maintenance_view, name='mg_maintenance'),
 
     # --- CRM Member Management ---
     path('global-members/', views.global_members_list, name='global_members_list'),
