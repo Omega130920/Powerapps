@@ -3762,13 +3762,15 @@ def mg_maintenance_view(request):
     """
     MG Maintenance screen:
     - Lists Group Code, Member Group Name, CRM Agent (global_fund_contact_list.crm_agent),
-      Internal Agent & Last Recon (crm_unity.internal_mg_list), and latest 0101 Balance
-      note (crm_unity.unity_notes).
+      Internal Agent (crm_unity.internal_mg_list.C_Agent),
+      Fiscal Period Last Receipted (latest reconciled bill A_CCDatesMonth, fallback to I_Last_Recon),
+      and latest 0101 Balance note (crm_unity.unity_notes).
     - Supports single-row AJAX edits (dropdowns from auth_user) and bulk file imports
       (.xlsx / .csv) for CRM Agent and Internal Agent.
     """
     import csv
     import io
+    import re
     import openpyxl
     from django.db import connection, transaction
     from django.http import JsonResponse
@@ -3970,7 +3972,7 @@ def mg_maintenance_view(request):
             logger.error(f"MG Maintenance update failed for {group_code}: {e}", exc_info=True)
             return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
-    # --- GET: LOAD TABLE DATA (4 lightweight queries total) ---
+    # --- GET: LOAD TABLE DATA (lightweight bulk queries only) ---
     # 1. Active users from auth_user -> "First Last"
     user_rows = (
         User.objects
@@ -3983,7 +3985,7 @@ def mg_maintenance_view(request):
         agent_set.add(full_name if full_name else (uname or '').strip())
     agent_options = sorted(a for a in agent_set if a)
 
-    # 2. Internal Agents & Last Recon from crm_unity.internal_mg_list
+    # 2. Internal Agents & fallback I_Last_Recon from crm_unity.internal_mg_list
     internal_agent_map = {}
     last_recon_map = {}
     with connection.cursor() as cursor:
@@ -3998,9 +4000,35 @@ def mg_maintenance_view(request):
                 recon_str = (last_recon or '').strip()
                 last_recon_map[code_key] = '' if recon_str in ('1900-01-00', '0000-00-00') else recon_str
 
-    # 3. Latest 0101 Balance note from crm_unity.unity_notes
-    balance_0101_map = {}
-    with connection.cursor() as cursor:
+        # 3. Override with live latest reconciled bill (MAX(A_CCDatesMonth) where is_reconciled = 1)
+        cursor.execute(
+            "SELECT TABLE_NAME "
+            "FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'crm_unity' "
+            "AND COLUMN_NAME IN ('C_Company_Code', 'A_CCDatesMonth', 'is_reconciled') "
+            "GROUP BY TABLE_NAME "
+            "HAVING COUNT(DISTINCT COLUMN_NAME) = 3 "
+            "LIMIT 1"
+        )
+        bill_table_row = cursor.fetchone()
+        if bill_table_row and bill_table_row[0] and re.fullmatch(r'[A-Za-z0-9_]+', bill_table_row[0]):
+            bill_table = bill_table_row[0]
+            cursor.execute(
+                f"SELECT TRIM(UPPER(C_Company_Code)), CAST(MAX(A_CCDatesMonth) AS CHAR) "
+                f"FROM crm_unity.`{bill_table}` "
+                f"WHERE is_reconciled = 1 "
+                f"AND C_Company_Code IS NOT NULL AND C_Company_Code != '' "
+                f"AND A_CCDatesMonth IS NOT NULL "
+                f"GROUP BY TRIM(UPPER(C_Company_Code))"
+            )
+            for code_key, latest_reconciled in cursor.fetchall():
+                if code_key:
+                    recon_str = (latest_reconciled or '').strip()
+                    if recon_str and recon_str not in ('1900-01-00', '0000-00-00'):
+                        last_recon_map[code_key] = recon_str
+
+        # 4. Latest 0101 Balance note from crm_unity.unity_notes
+        balance_0101_map = {}
         cursor.execute(
             "SELECT TRIM(UPPER(`Member Group Code`)), notes "
             "FROM crm_unity.unity_notes "
@@ -4012,7 +4040,7 @@ def mg_maintenance_view(request):
             if code_key and code_key not in balance_0101_map:
                 balance_0101_map[code_key] = (note_text or '').strip()
 
-    # 4. Member Groups (3 lightweight columns only)
+    # 5. Member Groups (3 lightweight columns only)
     members_qs = (
         GlobalFundContact.objects
         .only('member_group_code', 'member_group_name', 'crm_agent')
