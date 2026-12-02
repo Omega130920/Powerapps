@@ -171,7 +171,7 @@
             color: white;
             padding: 11px 12px;
             text-align: left;
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
             text-transform: uppercase;
             position: sticky;
@@ -318,12 +318,12 @@
             <h1><i class="fas fa-tools"></i> MG Maintenance</h1>
             <div class="controls">
                 <select id="crm_agent_filter" class="filter-select" title="Filter by CRM Agent">
-                    <option value="">All CRM Agents</option>
+                    <option value="">All CRM</option>
                     <option value="__UNASSIGNED__">Unassigned</option>
                 </select>
 
                 <select id="internal_agent_filter" class="filter-select" title="Filter by Internal Agent">
-                    <option value="">All Internal Agents</option>
+                    <option value="">All Internal</option>
                     <option value="__UNASSIGNED__">Unassigned</option>
                 </select>
 
@@ -338,11 +338,13 @@
             <table>
                 <thead>
                     <tr>
-                        <th style="width: 13%;">Group Code</th>
-                        <th style="width: 31%;">Member Group Name</th>
-                        <th style="width: 21%;">CRM Agent</th>
-                        <th style="width: 21%;">Internal Agent</th>
-                        <th style="width: 14%;">Action</th>
+                        <th style="width: 10%;">Group Code</th>
+                        <th style="width: 21%;">Member Group Name</th>
+                        <th style="width: 14%;">CRM</th>
+                        <th style="width: 14%;">Internal</th>
+                        <th style="width: 13%;">Fiscal Period Last Receipted</th>
+                        <th style="width: 16%;">0101 Balance</th>
+                        <th style="width: 12%;">Action</th>
                     </tr>
                 </thead>
                 <tbody id="mg_table_body">
@@ -359,6 +361,8 @@
                         <td class="cell-internal">
                             {% if row.internal_agent %}{{ row.internal_agent }}{% else %}<span class="empty-val">Unassigned</span>{% endif %}
                         </td>
+                        <td class="cell-fiscal-period">{{ row.fiscal_period_last_receipted }}</td>
+                        <td class="cell-balance">{{ row.balance_0101 }}</td>
                         <td class="cell-actions">
                             <button type="button" class="btn btn-edit" onclick="enterEditMode(this)">
                                 <i class="fas fa-edit"></i> Edit
@@ -367,7 +371,7 @@
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="5" style="text-align: center; padding: 30px; color: #777;">No member groups found.</td>
+                        <td colspan="7" style="text-align: center; padding: 30px; color: #777;">No member groups found.</td>
                     </tr>
                     {% endfor %}
                 </tbody>

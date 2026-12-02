@@ -152,6 +152,19 @@
         .status-completed { color: #2e7d32; background: #e8f5e9; border: 1px solid #c8e6c9; }
         .status-recycled { color: #c62828; background: #ffebee; border: 1px solid #ffcdd2; }
 
+        /* From Direction Badge */
+        .direction-badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 14px;
+            font-weight: 600;
+            font-size: 11.5px;
+            color: #1b5e20;
+            background-color: #f1f8e9;
+            border: 1px solid #c5e1a5;
+            white-space: nowrap;
+        }
+
         .log-notes {
             font-style: italic;
             color: #689f38;
@@ -351,7 +364,7 @@
 
                 <input type="date" name="start_date" class="date-input" value="{{ request.GET.start_date }}" title="Start Date">
                 <input type="date" name="end_date" class="date-input" value="{{ request.GET.end_date }}" title="End Date">
-                <input type="text" name="search" id="search_input" placeholder="🔍 Search subject, sender, or code..." value="{{ request.GET.search }}">
+                <input type="text" name="search" id="search_input" placeholder="🔍 Search subject, sender, code, or direction..." value="{{ request.GET.search }}">
                 <button type="submit" class="action-btn">APPLY FILTERS</button>
                 {% if request.GET.status or request.GET.delegated_to or request.GET.start_date or request.GET.end_date or request.GET.search %}
                     <a href="{% url 'email_workflow_log' %}" class="clear-btn">CLEAR</a>
@@ -366,12 +379,12 @@
                 <thead>
                     <tr>
                         <th style="width: 11%;">Received Date</th>
-                        <th style="width: 17%;">From</th>
-                        <th style="width: 25%;">Subject</th>
+                        <th style="width: 17%;">Email From</th>
+                        <th style="width: 29%;">Subject</th>
                         <th style="width: 8%;">MG Code</th>
                         <th style="width: 9%;">Status</th>
                         <th style="width: 11%;">Delegated To</th>
-                        <th style="width: 19%;">Action Note</th>
+                        <th style="width: 15%;">From Direction</th>
                     </tr>
                 </thead>
                 <tbody id="table_body">
@@ -380,11 +393,11 @@
 
                         <td data-label="Received Date">{{ row.received_timestamp|date:"Y-m-d H:i"|default:"-" }}</td>
 
-                        <td data-label="From" style="color: #555;" title="{{ row.sender }}">{{ row.sender|truncatechars:45 }}</td>
+                        <td data-label="Email From" style="color: #555;" title="{{ row.sender }}">{{ row.sender|truncatechars:45 }}</td>
 
                         <td data-label="Subject" title="{{ row.subject }}">
                             <div>
-                                <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:70 }}</div>
+                                <div style="font-weight: 600; color: #333;">{{ row.subject|truncatechars:75 }}</div>
                                 <div class="log-notes"><i class="fas fa-tag"></i> {{ row.category|default:"Unclassified" }}</div>
                             </div>
                         </td>
@@ -404,13 +417,11 @@
 
                         <td data-label="Delegated To" style="font-weight: 500;">{{ row.delegated_to|default:"-" }}</td>
 
-                        <td data-label="Action Note" title="{{ row.action_note|default:'' }}">
-                            {% if row.action_note %}
-                                <span style="color: #2e7d32; font-weight: 500;">
-                                    <i class="fas fa-sticky-note"></i> {{ row.action_note|truncatechars:60 }}
-                                </span>
+                        <td data-label="From Direction">
+                            {% if row.from_direction and row.from_direction != 'N/A' %}
+                                <span class="direction-badge">{{ row.from_direction }}</span>
                             {% else %}
-                                <span style="color: #bbb; font-style: italic;">No Note</span>
+                                <span style="color: #bbb; font-style: italic;">Not Set</span>
                             {% endif %}
                         </td>
                     </tr>

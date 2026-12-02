@@ -743,6 +743,7 @@ def delegate_email_view(request, email_id):
     Handles classification and delegation for CRM_UNITY using locally stored email & attachment data.
     - 'Assign Task' (new delegation) redirects to inbox.html ('fetch_emails' -> /emails/).
     - 'Update Assignment' (re-delegating an existing task) redirects to email_workflow_log.html ('email_workflow_log').
+    - Enforces compulsory Agent and From Direction selection for work-related tasks.
     """
     inbox_item = get_object_or_404(CrmInbox, email_id=email_id)
     existing_delegation = CrmDelegateTo.objects.filter(email_id=email_id).first()
@@ -781,6 +782,8 @@ def delegate_email_view(request, email_id):
         else:
             if not agent_name or agent_name == "__Select Agent__":
                 messages.error(request, "Please select an agent for work-related tasks.")
+            elif not form_data['from_direction']:
+                messages.error(request, "Please select a From Direction for work-related tasks.")
             else:
                 success, message = delegate_email_task(email_id, agent_name, request.user, form_data)
                 if success:
@@ -794,6 +797,8 @@ def delegate_email_view(request, email_id):
                     if is_redelegation:
                         return redirect('email_workflow_log')
                     return redirect('fetch_emails')
+                else:
+                    messages.error(request, f"Error: {message}")
 
     _, _, _, email_body, attachments_list = _ensure_local_email_data(email_id)
 
@@ -2799,29 +2804,81 @@ def final_sla_report_view(request):
     }
     return render(request, 'final_sla_report.html', context)
 
+import html
+import re
+
+
+def _html_to_clean_text(raw_html):
+    """Converts stored HTML/plain text into clean, readable plain text for Excel."""
+    if not raw_html:
+        return ''
+    text = str(raw_html)
+    # Remove style/script blocks completely
+    text = re.sub(r'<(style|script)[^>]*>.*?</\1>', '', text, flags=re.IGNORECASE | re.DOTALL)
+    # Preserve logical line breaks
+    text = re.sub(r'<\s*br\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</\s*(p|div|tr|li|h[1-6])\s*>', '\n', text, flags=re.IGNORECASE)
+    # Strip remaining HTML tags and decode entities
+    text = re.sub(r'<[^>]+>', '', text)
+    text = html.unescape(text)
+    # Normalize whitespace and collapse excessive blank lines
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n[ \t]+', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    # Strip illegal Excel XML control characters
+    text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', text)
+    return text.strip()
+
+
+def _excel_safe_text(text):
+    """Respects Excel's hard 32,767-character cell limit without capping normal notes/emails."""
+    if not text:
+        return ''
+    if len(text) > 32760:
+        return text[:32757] + '...'
+    return text
+
+
+def _format_email_content(subject, raw_body):
+    clean_body = _html_to_clean_text(raw_body)
+    clean_subject = (subject or '').strip()
+    if clean_subject and clean_body:
+        return _excel_safe_text(f"Subject: {clean_subject}\n\n{clean_body}")
+    return _excel_safe_text(clean_body or clean_subject)
+
+
 def export_sla_excel(delegate_q, notes_q, email_log_q):
     """
     MASTER SLA EXCEL EXPORT (Filtered by date range).
-    Uses lightweight .values() bulk queries so heavy HTML bodies are never loaded into RAM.
+    - Exports full uncapped notes and full email text (plain text) in Column K.
+    - Streams heavy body columns with .iterator() and strips HTML immediately to protect RAM.
+    - Excludes 'Task Finalized' and duplicate 'Sent E-mail' mirror rows from ClientNotes.
     """
     wb = openpyxl.Workbook()
 
     # --- STYLING ---
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="1B5E20", end_color="1B5E20", fill_type="solid")
+    wrap_align = Alignment(wrap_text=True, vertical="top")
     headers = [
         'Status/Type', 'Date Received', 'Date Actioned', 'Delegator',
         'Delegated to/Action By', 'Communication Type', 'Enquiry Category (1-15)',
-        'From Direction', 'Action Notes', 'Reference', 'Content Preview', 'Destination'
+        'From Direction', 'Action Notes', 'Reference', 'Content', 'Destination'
     ]
 
-    # --- PRE-FETCH ALL DATA IN LIGHTWEIGHT BULK QUERIES (ZERO N+1) ---
-    tasks_list = list(
+    # --- STREAM & CLEAN DATA (ZERO N+1, LOW RAM) ---
+    tasks_list = []
+    for t in (
         CrmDelegateTo.objects.filter(delegate_q).exclude(status='Purged').values(
             'email_id', 'status', 'received_timestamp', 'delegated_by', 'delegated_to',
-            'category', 'type', 'from_direction', 'member_group_code', 'subject', 'sender'
-        )
-    )
+            'category', 'type', 'from_direction', 'member_group_code', 'subject', 'sender',
+            'body_html'
+        ).iterator(chunk_size=200)
+    ):
+        t['full_content'] = _format_email_content(t.get('subject'), t.pop('body_html', ''))
+        tasks_list.append(t)
+
     task_map = {t['email_id']: t for t in tasks_list if t.get('email_id')}
     filtered_email_ids = list(task_map.keys())
 
@@ -2840,25 +2897,46 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
         ):
             completion_map[eid] = ts
 
-    notes_list = list(
-        ClientNotes.objects.filter(notes_q).values(
+    # Exclude 'Task Finalized' and duplicate 'Sent E-mail' mirror rows directly in MySQL (NULL-safe)
+    notes_list = []
+    for n in (
+        ClientNotes.objects
+        .filter(notes_q)
+        .filter(
+            Q(communication_type__isnull=True) |
+            (
+                ~Q(communication_type__icontains='Task Finalized') &
+                ~Q(communication_type__iexact='Sent E-mail')
+            )
+        )
+        .values(
             'date', 'user', 'communication_type', 'action_notes',
             'related_member_group_code', 'notes'
-        )
-    )
+        ).iterator(chunk_size=200)
+    ):
+        n['full_content'] = _excel_safe_text(_html_to_clean_text(n.pop('notes', '')))
+        notes_list.append(n)
 
-    direct_emails_list = list(
+    direct_emails_list = []
+    for e in (
         DirectEmailLog.objects.filter(email_log_q).values(
             'sent_at', 'sent_by_user__username', 'action_type',
-            'member_group_code', 'subject', 'recipient_email'
-        )
-    )
+            'member_group_code', 'subject', 'recipient_email', 'body_content'
+        ).iterator(chunk_size=200)
+    ):
+        e['full_content'] = _format_email_content(e.get('subject'), e.pop('body_content', ''))
+        direct_emails_list.append(e)
 
-    replies_list = list(
-        CrmDelegateAction.objects
-        .filter(action_type='REPLY_SENT', task_email_id__in=filtered_email_ids)
-        .values('task_email_id', 'action_timestamp', 'action_user', 'note_content', 'related_subject')
-    ) if filtered_email_ids else []
+    replies_list = []
+    if filtered_email_ids:
+        for r in (
+            CrmDelegateAction.objects
+            .filter(action_type='REPLY_SENT', task_email_id__in=filtered_email_ids)
+            .values('task_email_id', 'action_timestamp', 'action_user', 'note_content', 'related_subject', 'body')
+            .iterator(chunk_size=200)
+        ):
+            r['full_content'] = _format_email_content(r.get('related_subject'), r.pop('body', ''))
+            replies_list.append(r)
 
     def _naive(dt):
         return dt.replace(tzinfo=None) if dt else None
@@ -2888,7 +2966,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
             task['from_direction'] or '---',
             task['type'],
             task['member_group_code'] or '---',
-            task['subject'],
+            task['full_content'],
             task['sender'] or '---',
         ])
 
@@ -2911,7 +2989,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
             None,
             note['action_notes'],
             note['related_member_group_code'],
-            (note['notes'] or '')[:250],
+            note['full_content'],
             None,
         ])
 
@@ -2928,7 +3006,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
             None,
             email['action_type'],
             email['member_group_code'] or '---',
-            email['subject'],
+            email['full_content'],
             email['recipient_email'],
         ])
 
@@ -2947,7 +3025,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
             (parent.get('from_direction') or '---') if parent else '---',
             clean_note,
             (parent.get('member_group_code') or '---') if parent else '---',
-            action['related_subject'],
+            action['full_content'],
             (parent.get('sender') or '---') if parent else '---',
         ])
 
@@ -3007,25 +3085,26 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
                 t['from_direction'] or '---',
                 t['type'],
                 t['member_group_code'] or '---',
-                t['subject'],
+                t['full_content'],
                 t['sender'] or '---',
             ])
 
         for n in notes_by_agent.get(agent, []):
             comm_type = n['communication_type'] or "Note"
             display_label = "Delegated Note" if "Delegated:" in comm_type else "Direct Note"
+            clean_comm_type = comm_type.replace("Delegated: ", "") if "Delegated:" in comm_type else comm_type
             ws2.append([
                 display_label,
                 None,
                 _naive(n['date']),
                 None,
                 n['user'],
-                comm_type,
+                clean_comm_type,
                 None,
                 None,
                 n['action_notes'],
                 n['related_member_group_code'],
-                (n['notes'] or '')[:100],
+                n['full_content'],
                 None,
             ])
 
@@ -3041,7 +3120,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
                 None,
                 e['action_type'],
                 e['member_group_code'] or '---',
-                e['subject'],
+                e['full_content'],
                 e['recipient_email'],
             ])
 
@@ -3059,7 +3138,7 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
                 (parent.get('from_direction') or '---') if parent else '---',
                 clean_note,
                 (parent.get('member_group_code') or '---') if parent else '---',
-                r['related_subject'],
+                r['full_content'],
                 (parent.get('sender') or '---') if parent else '---',
             ])
 
@@ -3067,7 +3146,10 @@ def export_sla_excel(delegate_q, notes_q, email_log_q):
 
     for sheet in [ws1, ws2]:
         for col in sheet.columns:
-            sheet.column_dimensions[col[0].column_letter].width = 25
+            col_letter = col[0].column_letter
+            sheet.column_dimensions[col_letter].width = 60 if col_letter == 'K' else 25
+        for row_idx in range(2, sheet.max_row + 1):
+            sheet.cell(row=row_idx, column=11).alignment = wrap_align
 
     response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = f'attachment; filename="SLA_Master_Report_{date.today()}.xlsx"'
@@ -3154,7 +3236,8 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
             del_qs = del_qs.filter(
                 Q(subject__icontains=search_text) |
                 Q(sender__icontains=search_text) |
-                Q(member_group_code__icontains=search_text)
+                Q(member_group_code__icontains=search_text) |
+                Q(from_direction__icontains=search_text)
             )
 
         delegated_rows = list(
@@ -3215,7 +3298,8 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
             new_qs = new_qs.filter(
                 Q(subject__icontains=search_text) |
                 Q(sender__icontains=search_text) |
-                Q(member_group_code__icontains=search_text)
+                Q(member_group_code__icontains=search_text) |
+                Q(from_direction__icontains=search_text)
             )
 
         new_rows = list(
@@ -3284,25 +3368,6 @@ def get_unified_email_data(request, include_notes=False, include_replies=False):
                 row['action_note'] = action_note_map.get(row['email_id'], '')
 
     return unified_list
-
-def _apply_workflow_dropdown_filters(request, data):
-    """Applies Status and Delegated To dropdown filters to the unified email workflow data."""
-    status_filter = (request.GET.get('status') or '').strip()
-    delegated_to_filter = (request.GET.get('delegated_to') or '').strip()
-
-    if status_filter:
-        data = [
-            row for row in data
-            if str(row.get('status') or 'New').strip().lower() == status_filter.lower()
-        ]
-
-    if delegated_to_filter:
-        data = [
-            row for row in data
-            if str(row.get('delegated_to') or '').strip().lower() == delegated_to_filter.lower()
-        ]
-
-    return data
 
 
 @login_required
@@ -3697,7 +3762,8 @@ def mg_maintenance_view(request):
     """
     MG Maintenance screen:
     - Lists Group Code, Member Group Name, CRM Agent (global_fund_contact_list.crm_agent),
-      and Internal Agent (crm_unity.internal_mg_list.C_Agent).
+      Internal Agent & Last Recon (crm_unity.internal_mg_list), and latest 0101 Balance
+      note (crm_unity.unity_notes).
     - Supports single-row AJAX edits (dropdowns from auth_user) and bulk file imports
       (.xlsx / .csv) for CRM Agent and Internal Agent.
     """
@@ -3904,7 +3970,8 @@ def mg_maintenance_view(request):
             logger.error(f"MG Maintenance update failed for {group_code}: {e}", exc_info=True)
             return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
-    # --- GET: LOAD TABLE DATA (3 lightweight queries total) ---
+    # --- GET: LOAD TABLE DATA (4 lightweight queries total) ---
+    # 1. Active users from auth_user -> "First Last"
     user_rows = (
         User.objects
         .filter(is_active=True)
@@ -3916,17 +3983,36 @@ def mg_maintenance_view(request):
         agent_set.add(full_name if full_name else (uname or '').strip())
     agent_options = sorted(a for a in agent_set if a)
 
+    # 2. Internal Agents & Last Recon from crm_unity.internal_mg_list
     internal_agent_map = {}
+    last_recon_map = {}
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT TRIM(UPPER(A_Company_Code)), C_Agent "
+            "SELECT TRIM(UPPER(A_Company_Code)), C_Agent, CAST(I_Last_Recon AS CHAR) "
             "FROM crm_unity.internal_mg_list "
             "WHERE A_Company_Code IS NOT NULL AND A_Company_Code != ''"
         )
-        for code_key, c_agent in cursor.fetchall():
+        for code_key, c_agent, last_recon in cursor.fetchall():
             if code_key:
                 internal_agent_map[code_key] = (c_agent or '').strip()
+                recon_str = (last_recon or '').strip()
+                last_recon_map[code_key] = '' if recon_str in ('1900-01-00', '0000-00-00') else recon_str
 
+    # 3. Latest 0101 Balance note from crm_unity.unity_notes
+    balance_0101_map = {}
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT TRIM(UPPER(`Member Group Code`)), notes "
+            "FROM crm_unity.unity_notes "
+            "WHERE UPPER(TRIM(Action_Notes)) = '0101 BALANCE CONFIRMATION FROM SANLAM' "
+            "AND `Member Group Code` IS NOT NULL AND `Member Group Code` != '' "
+            "ORDER BY date DESC, ID DESC"
+        )
+        for code_key, note_text in cursor.fetchall():
+            if code_key and code_key not in balance_0101_map:
+                balance_0101_map[code_key] = (note_text or '').strip()
+
+    # 4. Member Groups (3 lightweight columns only)
     members_qs = (
         GlobalFundContact.objects
         .only('member_group_code', 'member_group_name', 'crm_agent')
@@ -3942,6 +4028,8 @@ def mg_maintenance_view(request):
             'member_group_name': m.member_group_name or '',
             'crm_agent': (m.crm_agent or '').strip(),
             'internal_agent': internal_agent_map.get(code_key, ''),
+            'fiscal_period_last_receipted': last_recon_map.get(code_key, ''),
+            'balance_0101': balance_0101_map.get(code_key, ''),
         })
 
     return render(request, 'mg_maintenance.html', {
