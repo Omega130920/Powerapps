@@ -176,7 +176,7 @@ body { font-family: sans-serif; margin: 0; color: #333; line-height: 1.6; backgr
 
                 <div class="form-group">
                     <label for="mip_number">Member Group Code:</label>
-                    <input type="text" id="mip_number" name="mip_number" placeholder="Enter Member Group Code" value="{{ existing_delegation.member_group_code|default:'' }}">
+                    <input type="text" id="mip_number" name="mip_number" placeholder="Enter Member Group Code (no spaces)" value="{{ existing_delegation.member_group_code|default:'' }}" pattern="^\S*$" title="Spaces are not allowed in Member Group Code" autocomplete="off">
                 </div>
 
                 <!-- Row 2: Enquiry Type & Enquiry Selection -->
@@ -396,6 +396,8 @@ body { font-family: sans-serif; margin: 0; color: #333; line-height: 1.6; backgr
 
 <script>
 document.addEventListener('DOMContentLoaded', function(){
+    const delegateForm = document.getElementById('delegateForm');
+    const mipInput = document.getElementById('mip_number');
     const categorySelect = document.getElementById('email_category');
     const typeSelect = document.getElementById('email_type');
     const typeOptions = typeSelect.querySelectorAll('option');
@@ -409,6 +411,28 @@ document.addEventListener('DOMContentLoaded', function(){
     const submitButtons = document.querySelectorAll('.submit-btn-sync');
     const btnIcons = document.querySelectorAll('.btn-icon-sync');
     const btnTexts = document.querySelectorAll('.btn-text-sync');
+
+    // Disallow all spaces (leading, trailing, or internal) in Member Group Code
+    if (mipInput) {
+        const stripSpaces = function () {
+            const cleaned = mipInput.value.replace(/\s+/g, '');
+            if (mipInput.value !== cleaned) {
+                mipInput.value = cleaned;
+            }
+        };
+        mipInput.addEventListener('keydown', function (e) {
+            if (e.key === ' ' || e.code === 'Space') {
+                e.preventDefault();
+            }
+        });
+        mipInput.addEventListener('input', stripSpaces);
+        mipInput.addEventListener('blur', stripSpaces);
+        stripSpaces();
+
+        if (delegateForm) {
+            delegateForm.addEventListener('submit', stripSpaces);
+        }
+    }
 
     function updateEnquirySelection() {
         const selectedCategory = categorySelect.value;

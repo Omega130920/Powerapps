@@ -3765,18 +3765,370 @@ def mg_maintenance_view(request):
       Internal Agent (crm_unity.internal_mg_list.C_Agent),
       Fiscal Period Last Receipted (latest reconciled bill A_CCDatesMonth, fallback to I_Last_Recon),
       and latest 0101 Balance note (crm_unity.unity_notes).
-    - Supports single-row AJAX edits (dropdowns from auth_user) and bulk file imports
-      (.xlsx / .csv) for CRM Agent and Internal Agent.
+    - Supports single-row AJAX edits (dropdowns from auth_user), bulk file imports
+      (.xlsx / .csv) for CRM Agent and Internal Agent, and per-MG Timeline Excel export.
     """
     import csv
+    import html as html_lib
     import io
     import re
     import openpyxl
+    from datetime import datetime
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from django.db import connection, transaction
-    from django.http import JsonResponse
+    from django.db.models import Q
+    from django.http import JsonResponse, HttpResponse
+    from django.utils import timezone
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
+
+    # --- HANDLE TIMELINE EXCEL EXPORT (?export_timeline=<group_code>) ---
+    export_code = (request.GET.get('export_timeline') or '').strip()
+    if export_code:
+        def _clean_text(raw_val):
+            if not raw_val:
+                return ''
+            text = str(raw_val)
+            text = re.sub(r'<(style|script)[^>]*>.*?</\1>', '', text, flags=re.IGNORECASE | re.DOTALL)
+            text = re.sub(r'<\s*br\s*/?>', '\n', text, flags=re.IGNORECASE)
+            text = re.sub(r'</\s*(p|div|tr|li|h[1-6])\s*>', '\n', text, flags=re.IGNORECASE)
+            text = re.sub(r'<[^>]+>', '', text)
+            text = html_lib.unescape(text)
+            text = text.replace('\r\n', '\n').replace('\r', '\n')
+            text = re.sub(r'[ \t]+', ' ', text)
+            text = re.sub(r'\n[ \t]+', '\n', text)
+            text = re.sub(r'\n{3,}', '\n\n', text)
+            text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', text)
+            text = text.strip()
+            return text[:32757] + '...' if len(text) > 32760 else text
+
+        def _naive(dt):
+            if not dt:
+                return None
+            if timezone.is_aware(dt):
+                dt = timezone.localtime(dt)
+            return dt.replace(tzinfo=None)
+
+        def _fmt_email_detail(subject, raw_body):
+            clean_subj = (subject or '').strip()
+            clean_body = _clean_text(raw_body)
+            if clean_subj and clean_body:
+                full = f"Subject: {clean_subj}\n\n{clean_body}"
+            elif clean_subj:
+                full = f"Subject: {clean_subj}"
+            else:
+                full = clean_body
+            return full[:32757] + '...' if len(full) > 32760 else full
+
+        try:
+            cat_dict = CATEGORY_NAMES
+        except NameError:
+            cat_dict = {}
+
+        mg_obj = (
+            GlobalFundContact.objects
+            .filter(member_group_code__iexact=export_code)
+            .only('member_group_code', 'member_group_name')
+            .first()
+        )
+        actual_code = mg_obj.member_group_code if mg_obj else export_code
+        mg_name = (mg_obj.member_group_name or '') if mg_obj else ''
+
+        timeline_rows = []
+
+        # 1. Incoming / Delegated Emails (exclude Recycled & Purged)
+        del_tasks = list(
+            CrmDelegateTo.objects
+            .filter(member_group_code__iexact=actual_code)
+            .exclude(status__in=['Recycled', 'Purged'])
+            .values(
+                'email_id', 'subject', 'sender', 'to_recipients', 'body_html',
+                'received_timestamp', 'status', 'delegated_by', 'delegated_to',
+                'category', 'type', 'from_direction'
+            )
+        )
+        del_eids = [t['email_id'] for t in del_tasks if t.get('email_id')]
+        task_map = {t['email_id']: t for t in del_tasks if t.get('email_id')}
+
+        inbox_meta_map = {}
+        if del_eids:
+            for eid, rts, to_rec in (
+                CrmInbox.objects
+                .filter(email_id__in=del_eids)
+                .values_list('email_id', 'received_timestamp', 'to_recipients')
+            ):
+                inbox_meta_map[eid] = (rts, to_rec)
+
+        completion_map = {}
+        if del_eids:
+            for eid, ts in (
+                CrmDelegateAction.objects
+                .filter(task_email_id__in=del_eids, action_type='complete')
+                .order_by('action_timestamp')
+                .values_list('task_email_id', 'action_timestamp')
+            ):
+                completion_map[eid] = ts
+
+        for t in del_tasks:
+            eid = t['email_id']
+            inbox_rts, inbox_to = inbox_meta_map.get(eid, (None, None))
+            received_dt = _naive(inbox_rts or t['received_timestamp'])
+            actioned_dt = _naive(completion_map.get(eid)) if t['status'] == 'Completed' else None
+            if not actioned_dt and t['status'] == 'Completed':
+                actioned_dt = _naive(t['received_timestamp'])
+
+            assigned = (t.get('delegated_to') or '').strip()
+            delegator = (t.get('delegated_by') or '').strip()
+            if assigned and delegator:
+                actioned_by = f"{assigned} (delegated by {delegator})"
+            else:
+                actioned_by = assigned or delegator
+
+            raw_cat = t.get('category')
+            cat_label = cat_dict.get(str(raw_cat), raw_cat) if raw_cat else ''
+
+            timeline_rows.append({
+                'sort_dt': received_dt or datetime(1900, 1, 1),
+                'row_kind': 'incoming',
+                'values': [
+                    received_dt,
+                    'Original (email received)',
+                    (t.get('from_direction') or '').strip(),
+                    (t.get('sender') or '').strip(),
+                    (t.get('to_recipients') or inbox_to or '').strip(),
+                    cat_label or '',
+                    (t.get('type') or '').strip(),
+                    received_dt,
+                    '',
+                    _fmt_email_detail(t.get('subject'), t.get('body_html')),
+                    actioned_dt,
+                    actioned_by,
+                ],
+            })
+
+        # 2. Thread Replies (CrmDelegateAction: REPLY_SENT)
+        if del_eids:
+            replies = (
+                CrmDelegateAction.objects
+                .filter(task_email_id__in=del_eids, action_type='REPLY_SENT')
+                .values('task_email_id', 'action_timestamp', 'action_user', 'note_content', 'related_subject', 'body')
+                .iterator(chunk_size=200)
+            )
+            for r in replies:
+                parent = task_map.get(r['task_email_id'], {})
+                raw_note = (r.get('note_content') or '').strip()
+                to_addr = ''
+                clean_action_note = raw_note
+                if '|| TO:' in raw_note:
+                    parts = raw_note.split('|| TO:', 1)
+                    clean_action_note = parts[0].strip()
+                    to_addr = parts[1].strip()
+                if not to_addr:
+                    to_addr = (parent.get('sender') or '').strip()
+
+                sent_dt = _naive(r.get('action_timestamp'))
+                raw_cat = parent.get('category')
+                cat_label = cat_dict.get(str(raw_cat), raw_cat) if raw_cat else ''
+
+                timeline_rows.append({
+                    'sort_dt': sent_dt or datetime(1900, 1, 1),
+                    'row_kind': 'outgoing',
+                    'values': [
+                        sent_dt,
+                        'Reply Sent (Thread)',
+                        'Futura (CRM)',
+                        getattr(settings, 'OUTLOOK_EMAIL_ADDRESS', ''),
+                        to_addr,
+                        cat_label or '',
+                        (parent.get('type') or '').strip(),
+                        sent_dt,
+                        clean_action_note,
+                        _fmt_email_detail(r.get('related_subject') or parent.get('subject'), r.get('body')),
+                        sent_dt,
+                        (r.get('action_user') or '').strip(),
+                    ],
+                })
+
+        # 3. Direct Emails (DirectEmailLog)
+        direct_emails = (
+            DirectEmailLog.objects
+            .filter(member_group_code__iexact=actual_code)
+            .values('sent_at', 'sent_by_user__username', 'action_type', 'subject', 'recipient_email', 'body_content')
+            .iterator(chunk_size=200)
+        )
+        for e in direct_emails:
+            sent_dt = _naive(e.get('sent_at'))
+            timeline_rows.append({
+                'sort_dt': sent_dt or datetime(1900, 1, 1),
+                'row_kind': 'outgoing',
+                'values': [
+                    sent_dt,
+                    'Direct Email',
+                    'Futura (CRM)',
+                    getattr(settings, 'OUTLOOK_EMAIL_ADDRESS', ''),
+                    (e.get('recipient_email') or '').strip(),
+                    '',
+                    '',
+                    sent_dt,
+                    (e.get('action_type') or '').strip(),
+                    _fmt_email_detail(e.get('subject'), e.get('body_content')),
+                    sent_dt,
+                    (e.get('sent_by_user__username') or '').strip(),
+                ],
+            })
+
+        # 4. Notes (ClientNotes — exclude Task Finalized & duplicate Sent E-mail mirrors, collapse dupes within 5 mins)
+        notes_qs = (
+            ClientNotes.objects
+            .filter(related_member_group_code__iexact=actual_code)
+            .filter(
+                Q(communication_type__isnull=True) |
+                (
+                    ~Q(communication_type__icontains='Task Finalized') &
+                    ~Q(communication_type__iexact='Sent E-mail')
+                )
+            )
+            .values('date', 'user', 'communication_type', 'action_notes', 'notes')
+            .order_by('date')
+            .iterator(chunk_size=200)
+        )
+        seen_notes = {}  # {(user_lower, normalized_text): last_dt}
+        for n in notes_qs:
+            note_dt = _naive(n.get('date'))
+            note_user = (n.get('user') or '').strip()
+            clean_note = _clean_text(n.get('notes'))
+            dedup_key = (note_user.lower(), re.sub(r'\s+', ' ', clean_note).lower())
+
+            if clean_note and note_dt and dedup_key in seen_notes:
+                if abs((note_dt - seen_notes[dedup_key]).total_seconds()) <= 300:
+                    continue
+            if clean_note and note_dt:
+                seen_notes[dedup_key] = note_dt
+
+            raw_comm = (n.get('communication_type') or 'Note').strip()
+            clean_comm = raw_comm.replace('Delegated: ', '').strip() if 'Delegated:' in raw_comm else raw_comm
+            type_label = f"Note: {clean_comm}" if not clean_comm.lower().startswith('note:') else clean_comm
+
+            action_note_val = (n.get('action_notes') or '').strip()
+            if action_note_val.lower() == 'no action required':
+                action_note_val = ''
+
+            timeline_rows.append({
+                'sort_dt': note_dt or datetime(1900, 1, 1),
+                'row_kind': 'note',
+                'values': [
+                    note_dt,
+                    type_label,
+                    '',
+                    '',
+                    '',
+                    '',
+                    '',
+                    None,
+                    action_note_val,
+                    clean_note,
+                    note_dt,
+                    note_user,
+                ],
+            })
+
+        # Sort oldest -> newest
+        timeline_rows.sort(key=lambda item: item['sort_dt'])
+
+        # --- BUILD EXCEL WORKBOOK MATCHING TEMPLATE ---
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Transaction History"
+
+        title_font = Font(name="Arial", size=16, bold=True, color="1E6B3A")
+        meta_label_font = Font(name="Arial", size=10, bold=True)
+        meta_val_font = Font(name="Arial", size=10, bold=False)
+        header_font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+        header_fill = PatternFill(start_color="1E6B3A", end_color="1E6B3A", fill_type="solid")
+        header_align = Alignment(vertical="center", wrap_text=True)
+
+        body_font = Font(name="Arial", size=10, bold=False)
+        body_bold_font = Font(name="Arial", size=10, bold=True)
+        body_align = Alignment(vertical="top", wrap_text=True)
+
+        incoming_fill = PatternFill(start_color="E8F1FB", end_color="E8F1FB", fill_type="solid")
+        outgoing_fill = PatternFill(start_color="EDF7ED", end_color="EDF7ED", fill_type="solid")
+
+        thin_side = Side(border_style="thin", color="D0D7DE")
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+        # Metadata header rows (Rows 1–4)
+        ws['A1'] = "Transaction History"
+        ws['A1'].font = title_font
+
+        exported_now = _naive(timezone.now())
+        exported_str = f"{exported_now.strftime('%Y-%m-%d %H:%M')} (oldest to newest)" if exported_now else "oldest to newest"
+
+        meta_rows = [
+            (2, "Member Group Number", actual_code),
+            (3, "Member Group Name", mg_name),
+            (4, "Exported", exported_str),
+        ]
+        for r_idx, lbl, val in meta_rows:
+            ws.cell(row=r_idx, column=1, value=lbl).font = meta_label_font
+            ws.cell(row=r_idx, column=2, value=val).font = meta_val_font
+
+        # Row 6: Table headers
+        headers = [
+            'Date & Time (timeline order)',
+            'Type / Communication Type',
+            'From',
+            'From Email Address',
+            'To Email Address',
+            'Enquiry Category',
+            'Enquiry Type',
+            'Date Received / Date Sent',
+            'Action note',
+            'Detailed Note',
+            'Date Actioned',
+            'Actioned By',
+        ]
+        for col_idx, text in enumerate(headers, start=1):
+            c = ws.cell(row=6, column=col_idx, value=text)
+            c.font = header_font
+            c.fill = header_fill
+            c.alignment = header_align
+            c.border = cell_border
+        ws.row_dimensions[6].height = 28
+
+        # Row 7+: Timeline data
+        for idx, item in enumerate(timeline_rows, start=7):
+            row_fill = incoming_fill if item['row_kind'] == 'incoming' else (outgoing_fill if item['row_kind'] == 'outgoing' else None)
+            for col_idx, val in enumerate(item['values'], start=1):
+                cell = ws.cell(row=idx, column=col_idx, value=val)
+                cell.font = body_bold_font if col_idx == 2 else body_font
+                cell.alignment = body_align
+                cell.border = cell_border
+                if row_fill:
+                    cell.fill = row_fill
+                if col_idx in (1, 8, 11) and val:
+                    cell.number_format = 'yyyy-mm-dd hh:mm:ss'
+
+        # Column widths, freeze panes, and auto-filter
+        col_widths = {
+            'A': 19, 'B': 24, 'C': 18, 'D': 30, 'E': 26, 'F': 20,
+            'G': 26, 'H': 19, 'I': 20, 'J': 60, 'K': 19, 'L': 26,
+        }
+        for col_letter, width in col_widths.items():
+            ws.column_dimensions[col_letter].width = width
+
+        ws.freeze_panes = 'B7'
+        last_row = max(6, 6 + len(timeline_rows))
+        ws.auto_filter.ref = f"A6:L{last_row}"
+
+        safe_code = re.sub(r'[^A-Za-z0-9._-]', '_', actual_code)
+        response = HttpResponse(
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+        response['Content-Disposition'] = f'attachment; filename="{safe_code}_Timeline.xlsx"'
+        wb.save(response)
+        return response
 
     def _clean_group_code(val):
         if val is None:

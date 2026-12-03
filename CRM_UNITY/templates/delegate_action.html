@@ -230,13 +230,13 @@
             <i class="fas fa-database"></i> Task Metadata & Enquiry Details
         </div>
         <div class="card-body-content">
-            <form method="POST">
+            <form method="POST" id="metadata_form">
                 {% csrf_token %}
                 <input type="hidden" name="action_type" value="update_metadata">
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 15px; align-items: end;">
                     <div>
                         <label class="form-label">Member Group Code:</label>
-                        <input type="text" name="mip_number" value="{{ task.member_group_code|default:'' }}" class="form-control" placeholder="Code">
+                        <input type="text" id="mip_number" name="mip_number" value="{{ task.member_group_code|default:'' }}" class="form-control" placeholder="Code (no spaces)" pattern="^\S*$" title="Spaces are not allowed in Member Group Code" autocomplete="off">
                     </div>
                     <div>
                         <label class="form-label">Membership Number:</label>
@@ -685,6 +685,8 @@
     }
 
     document.addEventListener('DOMContentLoaded', function () {
+        const metadataForm = document.getElementById('metadata_form');
+        const mipInput = document.getElementById('mip_number');
         const catSelect = document.getElementById('email_category');
         const typeSelect = document.getElementById('email_type');
         const typeOptions = typeSelect.querySelectorAll('option');
@@ -693,6 +695,28 @@
         const currentCategory = "{{ task.category }}";
         const currentType = "{{ task.type }}";
         const uniqueRef = "{{ task.member_group_code|default:'' }}";
+
+        // Disallow all spaces (leading, trailing, or internal) in Member Group Code
+        if (mipInput) {
+            const stripSpaces = function () {
+                const cleaned = mipInput.value.replace(/\s+/g, '');
+                if (mipInput.value !== cleaned) {
+                    mipInput.value = cleaned;
+                }
+            };
+            mipInput.addEventListener('keydown', function (e) {
+                if (e.key === ' ' || e.code === 'Space') {
+                    e.preventDefault();
+                }
+            });
+            mipInput.addEventListener('input', stripSpaces);
+            mipInput.addEventListener('blur', stripSpaces);
+            stripSpaces();
+
+            if (metadataForm) {
+                metadataForm.addEventListener('submit', stripSpaces);
+            }
+        }
 
         CATEGORY_MAP.forEach(cat => {
             let opt = document.createElement('option');
